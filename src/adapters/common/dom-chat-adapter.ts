@@ -12,6 +12,7 @@ import {
   AdapterDegradedError,
   HumanInterventionRequiredError,
   RateLimitedError,
+  SendNotSentError,
   TransientError,
 } from '../../core/errors.js';
 import { normalizeTargetLabel, normalizeTitle, type TargetStatus } from './target-check.js';
@@ -462,9 +463,18 @@ export class DomChatAdapter implements SiteAdapter {
     }
 
     // Re-checked right before the click: the manager may have switched chats since write().
-    await this.assertTarget();
-    // Subclasses add their own gate here (messengers: the human send approval, Commit 12).
-    await this.beforeClick(this.draftText);
+    // Subclasses add their own gate after it (messengers: the human send approval, Commit 12).
+    // A refusal in either place happens before the click, so it is reported as
+    // "not sent" (Commit 13, open item 45).
+    try {
+      await this.assertTarget();
+      await this.beforeClick(this.draftText);
+    } catch (error) {
+      if (error instanceof HumanInterventionRequiredError) {
+        throw new SendNotSentError(error.message, this.id);
+      }
+      throw error;
+    }
     this.matchesBeforeClick = await this.countMatches();
     this.state = 'clicking';
     const result = await this.evalPage<{ clicked: boolean }>(this.clickSendScript());

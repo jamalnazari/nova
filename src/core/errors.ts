@@ -70,6 +70,19 @@ export class HumanInterventionRequiredError extends NovaError {
   }
 }
 
+/**
+ * The adapter refused to send, and it did so BEFORE the click (Commit 13, open
+ * item 45): the target check failed, or the human did not approve. Nothing went
+ * out, so the orchestrator keeps the message as a draft instead of failed.
+ * A plain HumanInterventionRequiredError does not promise that, so it stays failed.
+ */
+export class SendNotSentError extends HumanInterventionRequiredError {
+  constructor(message: string, adapterId?: string) {
+    super(message, adapterId);
+    this.name = 'SendNotSentError';
+  }
+}
+
 export function isNovaError(error: unknown): error is NovaError {
   return error instanceof NovaError;
 }
