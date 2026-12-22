@@ -61,7 +61,7 @@ Nova Core
 
 اتصال بیرونی
 ├── Browser Adapter          (Playwright/CDP روی Chrome نصب‌شده)
-└── Site Adapters
+└── Site Adapters          (هر آداپتور: منطق + Locator Registry جداشده)
     ├── ChatGPTAdapter
     ├── GeminiAdapter
     ├── ArenaAdapter
@@ -114,6 +114,9 @@ interface SiteAdapter {
 - **Whitelist**: فقط دامنه‌ها و تب‌های مجاز.
 - **Audit Trail** و **State Store** پیش از هر اجرای واقعی آماده‌اند.
 - **Human Approval**: ارسال هر پیام در v0.1 نیاز به تأیید مدیر دارد (Draft Mode: متن فقط در کادر کامپوزر آماده می‌شود).
+- **رویدادمحوری**: چرخهٔ هر پیام با رویدادهای `MessageQueued → AdapterReady → MessageSent → ReplyReceived → RouteCompleted` در Audit Trail ثبت می‌شود.
+- **وابستگی معکوس**: هسته فقط قرارداد `BrowserController` را می‌شناسد؛ Playwright یک پیاده‌سازی است و در Commit 3 اضافه می‌شود.
+- **جداسازی Locator**: هر SiteAdapter یک رجیستری Locator نسخه‌بندی‌شده دارد که از منطق آداپتور جداست.
 
 ---
 
@@ -176,17 +179,37 @@ interface SiteAdapter {
 
 ---
 
-## ۸. نقشهٔ Commit 1..5
+## ۸. نقشهٔ Commit 1..5 (ترتیب مورد توافق تیم)
 
-هر Commit یک واحد کاری قابل تست است. معیار پذیرش دقیق هر Commit در چک‌لیست Gemini است.
+هر Commit یک واحد کاری قابل تست است. ترتیب زیر جمع‌بندی ChatGPT و Gemini است: **قرارداد و State Machine اول، بعد Mock، بعد Playwright، بعد اولین آداپتور واقعی، و در آخر E2E.**
 
 | Commit | عنوان | محتوا | خروجی قابل نمایش |
 |---|---|---|---|
-| **1** | BrowserAdapter واقعی | اتصال به Chrome نصب‌شده با CDP، پیاده‌سازی `listTabs/evaluate/press/readText`، اسکریپت تست که یک تب باز را پیدا می‌کند و `innerText` را می‌خواند. **هیچ پیامی ارسال نمی‌شود.** | فهرست تب‌ها + ۲۰ خط آخر متن یک صفحهٔ عمومی |
-| **2** | قراردادها و اسکیما | تعریف `BrowserController` و `SiteAdapter`، مدل دادهٔ Task/Message/Audit، اسکیمای SQLite در حالت WAL، ابزار تست با `FakeSiteAdapter` و `FakeBrowserController` | اسکیما + تست‌های سبز با آداپتور ساختگی |
-| **3** | ChatGPTAdapter | `isReady/write/send/readLastReply/recover` + `capabilityCheck` برای ChatGPT؛ تست روی صفحهٔ ساختگی، **بدون ارسال واقعی** | درج پیش‌نویس در ادیتور ساختگی + گزارش capability |
-| **4** | Orchestrator | صف نوبت، State Machine، timeout/retry، `correlation_id` و idempotency، rate limit، Audit Log، حالت `WAITING_FOR_USER` و Notification | اجرای یک گردش کامل روی Fakeها + بازیابی بعد از restart |
-| **5** | GeminiAdapter + ArenaAdapter + رلهٔ کامل | آداپتورهای Gemini و Arena (شامل مدیریت پنل «Keep working»)، جریان کامل رله با Fakeها، سپس **تست زنده روی یک چت تستی با تأیید مدیر** | رلهٔ واقعی بین دو تب + گزارش Audit |
+| **1** | قراردادها و State Machine | interfaceهای `BrowserController` و `SiteAdapter`، مدل دادهٔ Task/Message/Audit، اسکیمای SQLite در حالت WAL، State Machine با حالت‌های `CREATED → RUNNING → WAITING_FOR_USER → COMPLETED/FAILED` — **بدون هیچ وابستگی به Playwright** | اسکیما + تست‌های سبز State Machine |
+| **2** | Mock SiteAdapter + Orchestrator + Audit Trail | آداپتور ساختگی، Router و صف نوبت، `correlation_id` و idempotency، timeout/retry، Audit Trail، Notification | اجرای یک گردش کامل روی Mock + بازیابی بعد از restart |
+| **3** | Playwright Adapter + Tab Management | اتصال به Chrome نصب‌شده با CDP، پیاده‌سازی `listTabs/evaluate/press/readText`، مدیریت تب و اتصال دوباره — **هیچ پیامی ارسال نمی‌شود** | فهرست تب‌ها + ۲۰ خط آخر متن یک صفحهٔ عمومی |
+| **4** | اولین SiteAdapter واقعی | ChatGPTAdapter با `isReady/write/send/readLastReply/recover` + `capabilityCheck` + جداسازی Locatorها؛ تست روی صفحهٔ ساختگی | درج پیش‌نویس در ادیتور ساختگی + گزارش capability |
+| **5** | E2E + Router + Queue + Retry + Human Approval | GeminiAdapter و ArenaAdapter (شامل مدیریت پنل «Keep working»)، رلهٔ کامل با Human Approval و Draft Mode، سپس **تست زنده روی یک چت تستی با تأیید مدیر** | رلهٔ واقعی بین دو تب + گزارش Audit |
+
+### ۸.۱ پیش‌شرط‌های شروع Commit 1 (جمع‌بندی ۸ مورد ChatGPT)
+
+| # | شرط | نحوهٔ رعایت در v0.1 |
+|---|---|---|
+| ۱ | Core به Playwright وابسته نباشد | وابستگی معکوس: هسته فقط `BrowserController` را می‌شناسد؛ Playwright یک پیاده‌سازی است |
+| ۲ | Orchestrator رویدادمحور باشد | رویدادها: `MessageQueued → AdapterReady → MessageSent → ReplyReceived → RouteCompleted` |
+| ۳ | عملیات اثرگذار idempotent باشد | `correlation_id` + هش محتوا در Orchestrator و State Store |
+| ۴ | قرارداد مشترک SiteAdapter | `connect / capabilityCheck / isReady / write / send / readLastReply / recover` |
+| ۵ | جداسازی Locatorها | Locatorها در یک رجیستری جدا از منطق آداپتور و نسخه‌بندی‌شده |
+| ۶ | Audit Trail از روز اول | همراه Orchestrator در Commit 2 اضافه می‌شود |
+| ۷ | عدم ذخیرهٔ Secret در ریپو یا لاگ | مفروضات سند + بررسی نبود کلید در کامیت‌ها |
+| ۸ | Mock Adapter قبل از تست واقعی | Commit 2 پیش از هر تست زنده انجام می‌شود |
+
+### ۸.۲ Definition of Done
+
+معیار پذیرش دقیق هر Commit از **چک‌لیست تست Gemini** می‌آید و به‌صورت پیوست در همین سند افزوده می‌شود.
+تا زمانی که متن چک‌لیست دریافت و درج شود، حداقل‌های زیر برای Commit 1 اعمال می‌شود:
+تست‌های واحد سبز، صفر وابستگی به Playwright، صفر پیام ارسالی واقعی، و یک اجرای کامل روی Mock.
+Commit 1 **بدون تست زندهٔ DOM** قابل ادغام است (اصل Mock-First)؛ تست زنده در Commit 4 و 5 و فقط با اجازهٔ صریح مدیر انجام می‌شود.
 
 ---
 
@@ -210,6 +233,7 @@ interface SiteAdapter {
 | ۳ | خصوصی یا عمومی ماندن مخزن `nova` | فعلاً **عمومی**؛ مدیر می‌تواند دستور خصوصی‌سازی بدهد |
 | ۴ | شکل گزارش مخاطبان برای v0.2 | باز |
 | ۵ | آیا Draft Mode دائمی بماند یا به‌عنوان حالت آموزشی حذف شود | باز — پیشنهاد Arena: در v0.1 دائمی بماند |
+| ۶ | متن کامل چک‌لیست تست Gemini برای درج به‌عنوان پیوست بخش ۸.۲ | در انتظار ارسال متن کامل از Gemini |
 
 ---
 
@@ -220,3 +244,5 @@ interface SiteAdapter {
 | 2026-12-22 | مسیر DOM برای v0.1 **پذیرفته شد**؛ ریسک خلاف قوانین بودن اتوماسیون ChatGPT/Gemini/Arena آگاهانه پذیرفته شد | مدیر پروژه |
 | 2026-12-22 | اصل «Integration، نه Imitation» و تجزیهٔ OpenCode به قراردادهای استاندارد به‌عنوان پایهٔ معماری | تیم (ChatGPT، Gemini، Arena) |
 | 2026-12-22 | افزودن انبوه مخاطب از اکسل از v0.1 خارج شد (به v0.2 منتقل شد) | تیم |
+| 2026-12-22 | ترتیب Commitها به «قرارداد و State Machine → Mock → Playwright → اولین آداپتور واقعی → E2E» تغییر کرد و اصل Mock-First تصویب شد | تیم (ChatGPT، Gemini، Arena) |
+| 2026-12-22 | ۸ پیش‌شرط ChatGPT (مستقل بودن Core از Playwright، رویدادمحوری، idempotency، قرارداد مشترک، جداسازی Locator، Audit از روز اول، نبود Secret، Mock قبل از تست واقعی) در بخش ۸.۱ ثبت شد | تیم |
