@@ -1,3 +1,4 @@
+import { HumanInterventionRequiredError } from '../../core/errors.js';
 import { DomChatAdapter, type DomChatConfig, type DomChatAdapterOptions } from './dom-chat-adapter.js';
 
 /**
@@ -14,6 +15,10 @@ import { DomChatAdapter, type DomChatConfig, type DomChatAdapterOptions } from '
  *    (Commit 11, Safe Target Verification). The page's chat title is compared
  *    with the agreed label inside the page: only yes or no leaves the page. A
  *    wrong or unset target stops writes and sends (HumanInterventionRequired).
+ *  - A message goes to real people, so a send needs TWO independent conditions
+ *    (Commit 12): (1) the Safe Target Check, and (2) an explicit human approval
+ *    from the send approval port, asked right before the click. Neither one
+ *    replaces the other. Without the port, a messenger never sends.
  *  - A sign-in page is a human step: Nova never logs in. The base class reports
  *    it as HumanInterventionRequired when the registry has a `signedOut`
  *    locator.
@@ -22,13 +27,39 @@ import { DomChatAdapter, type DomChatConfig, type DomChatAdapterOptions } from '
  * Message text is read here and never placed into a page script (the base
  * class keeps that rule).
  */
+
+/** What the human sees before approving. Never the chat title, never the contact. */
+export interface SendApprovalRequest {
+  adapterId: string;
+  /** The draft that would be sent, cut to SEND_PREVIEW_MAX characters. */
+  preview: string;
+}
+
+/**
+ * The second condition of the send gate. The runner that owns the UI provides
+ * it (a prompt in the dashboard, or a CLI question). It must answer for this
+ * exact send; it is asked again for every send, including retries.
+ */
+export interface SendApprovalPort {
+  requestSendApproval(request: SendApprovalRequest): Promise<boolean>;
+}
+
+export const SEND_PREVIEW_MAX = 200;
+
+export interface MessengerAdapterOptions extends DomChatAdapterOptions {
+  /** Second condition of the send gate (Commit 12). Null or absent: this messenger does not send. */
+  sendApproval?: SendApprovalPort | null;
+}
+
 export type MessengerConfig = DomChatConfig;
-export type MessengerAdapterOptions = DomChatAdapterOptions;
 
 export class MessengerAdapter extends DomChatAdapter {
+  private readonly sendApproval: SendApprovalPort | null;
+
   constructor(config: MessengerConfig, options: MessengerAdapterOptions = {}) {
     // On for messengers: a message goes to real people (Commit 11).
     super(config, { ...options, requireTarget: options.requireTarget ?? true });
+    this.sendApproval = options.sendApproval ?? null;
   }
 
   /**
@@ -51,5 +82,31 @@ export class MessengerAdapter extends DomChatAdapter {
     const last = incoming[incoming.length - 1];
     const text = last?.text.trim() ?? '';
     return text.length > 0 ? text : null;
+  }
+
+  /**
+   * Second condition of the send gate (Commit 12). Runs after the target check
+   * and right before the click:
+   *  1. no port configured: refuse (nothing is sent, the draft stays),
+   *  2. ask the human about this exact draft; a no is a refusal,
+   *  3. check the target again: the human may have switched chats while the
+   *     prompt was open, and the answer was for the chat they saw.
+   */
+  protected override async beforeClick(draft: string): Promise<void> {
+    if (this.sendApproval === null) {
+      throw new HumanInterventionRequiredError(
+        `Sending to ${this.label} needs a human approval, and no approval is configured. Nothing was sent.`,
+        this.id,
+      );
+    }
+    const preview = draft.length > SEND_PREVIEW_MAX ? `${draft.slice(0, SEND_PREVIEW_MAX - 1)}…` : draft;
+    const approved = await this.sendApproval.requestSendApproval({ adapterId: this.id, preview });
+    if (approved !== true) {
+      throw new HumanInterventionRequiredError(
+        `The send to ${this.label} was not approved. The draft stays in the editor; nothing was sent.`,
+        this.id,
+      );
+    }
+    await this.assertTarget();
   }
 }

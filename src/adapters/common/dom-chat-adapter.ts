@@ -179,7 +179,7 @@ export class DomChatAdapter implements SiteAdapter {
   private readonly requireFingerprint: boolean;
   private readonly requireTarget: boolean;
   private readonly targetLabel: string | null;
-  private readonly label: string;
+  protected readonly label: string;
   private readonly hosts: readonly string[];
   private readonly openHint: string;
   private readonly transientPanel: boolean;
@@ -463,6 +463,8 @@ export class DomChatAdapter implements SiteAdapter {
 
     // Re-checked right before the click: the manager may have switched chats since write().
     await this.assertTarget();
+    // Subclasses add their own gate here (messengers: the human send approval, Commit 12).
+    await this.beforeClick(this.draftText);
     this.matchesBeforeClick = await this.countMatches();
     this.state = 'clicking';
     const result = await this.evalPage<{ clicked: boolean }>(this.clickSendScript());
@@ -635,8 +637,16 @@ export class DomChatAdapter implements SiteAdapter {
 
   // ------------------------------------------------------------ internals
 
+  /**
+   * Runs right before the send click, after the target check. The base class
+   * does nothing. Messengers override it to require the human approval (Commit 12).
+   */
+  protected async beforeClick(_draft: string): Promise<void> {
+    // no extra gate for chat sites
+  }
+
   /** Throws unless the open chat is the agreed target. Called before any typing or click. */
-  private async assertTarget(): Promise<void> {
+  protected async assertTarget(): Promise<void> {
     const status = await this.targetStatus();
     if (status === 'match' || status === 'not-required') {
       return;

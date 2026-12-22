@@ -15,6 +15,7 @@ import {
 import { CONTRACT_VERSION, type SiteAdapter } from '../src/core/contracts.js';
 import { HumanInterventionRequiredError } from '../src/core/errors.js';
 import { FIXTURE_CHAT_TITLE, FakeSitesBrowser, type FakeSite } from './fixtures/fake-sites.js';
+import { approvalPort } from './helpers/send-approval.js';
 
 /**
  * Safe Target Verification (Commit 11). Before a messenger types or clicks, the
@@ -28,9 +29,9 @@ const LABEL = FIXTURE_CHAT_TITLE;
 type MessengerCase = { site: FakeSite; make: (label: string | null) => MessengerAdapter; name: string };
 
 const CASES: MessengerCase[] = [
-  { site: 'telegram-web', make: (label) => new TelegramWebAdapter({ timeouts: FAST, targetLabel: label }), name: 'Telegram Web' },
-  { site: 'rubika-web', make: (label) => new RubikaWebAdapter({ timeouts: FAST, targetLabel: label }), name: 'Rubika Web' },
-  { site: 'eitaa-web', make: (label) => new EitaaWebAdapter({ timeouts: FAST, targetLabel: label }), name: 'Eitaa Web' },
+  { site: 'telegram-web', make: (label) => new TelegramWebAdapter({ timeouts: FAST, targetLabel: label, sendApproval: approvalPort(true) }), name: 'Telegram Web' },
+  { site: 'rubika-web', make: (label) => new RubikaWebAdapter({ timeouts: FAST, targetLabel: label, sendApproval: approvalPort(true) }), name: 'Rubika Web' },
+  { site: 'eitaa-web', make: (label) => new EitaaWebAdapter({ timeouts: FAST, targetLabel: label, sendApproval: approvalPort(true) }), name: 'Eitaa Web' },
 ];
 
 async function connected<T extends SiteAdapter>(adapter: T, browser: FakeSitesBrowser): Promise<T> {

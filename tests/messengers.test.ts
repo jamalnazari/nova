@@ -12,6 +12,7 @@ import { KNOWN_ADAPTER_IDS } from '../src/adapters/known-adapters.js';
 import { CONTRACT_VERSION, type SiteAdapter } from '../src/core/contracts.js';
 import { HumanInterventionRequiredError } from '../src/core/errors.js';
 import { FIXTURE_CHAT_TITLE, FakeSitesBrowser, type FakeSite } from './fixtures/fake-sites.js';
+import { approvalPort } from './helpers/send-approval.js';
 
 /**
  * The three messenger adapters (Commit 10). Each one runs the same tests, so
@@ -31,9 +32,9 @@ const MESSENGER_HOST: Record<string, string> = {
 };
 
 const CASES: MessengerCase[] = [
-  { site: 'telegram-web', make: () => new TelegramWebAdapter({ timeouts: FAST, targetLabel: FIXTURE_CHAT_TITLE }), label: 'Telegram Web' },
-  { site: 'rubika-web', make: () => new RubikaWebAdapter({ timeouts: FAST, targetLabel: FIXTURE_CHAT_TITLE }), label: 'Rubika Web' },
-  { site: 'eitaa-web', make: () => new EitaaWebAdapter({ timeouts: FAST, targetLabel: FIXTURE_CHAT_TITLE }), label: 'Eitaa Web' },
+  { site: 'telegram-web', make: () => new TelegramWebAdapter({ timeouts: FAST, targetLabel: FIXTURE_CHAT_TITLE, sendApproval: approvalPort(true) }), label: 'Telegram Web' },
+  { site: 'rubika-web', make: () => new RubikaWebAdapter({ timeouts: FAST, targetLabel: FIXTURE_CHAT_TITLE, sendApproval: approvalPort(true) }), label: 'Rubika Web' },
+  { site: 'eitaa-web', make: () => new EitaaWebAdapter({ timeouts: FAST, targetLabel: FIXTURE_CHAT_TITLE, sendApproval: approvalPort(true) }), label: 'Eitaa Web' },
 ];
 
 async function connected<T extends SiteAdapter>(adapter: T, browser: FakeSitesBrowser): Promise<T> {
