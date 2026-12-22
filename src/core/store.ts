@@ -145,6 +145,17 @@ CREATE TABLE IF NOT EXISTS adapter_leases (
   lease_until  TEXT NOT NULL
 );
 
+-- Draft Mode (Commit 7): the manager approves the send of a message that is
+-- already in the editor. Single use; a new approval is possible after it is used.
+-- A row with approved_at NULL is a draft written in Draft Mode that waits for the manager.
+-- Any process that finds such a row must not treat the draft as approved.
+CREATE TABLE IF NOT EXISTS send_approvals (
+  message_id   TEXT PRIMARY KEY REFERENCES messages (id),
+  approved_at  TEXT,
+  approved_by  TEXT,
+  used_at      TEXT
+);
+
 -- Process-wide switches. Only 'emergency_stop' is used (Commit 5): when set,
 -- no message is written or sent until the manager clears it.
 CREATE TABLE IF NOT EXISTS control (
@@ -684,6 +695,58 @@ export class Store {
       return null;
     }
     return { approvedAt: String(row.approved_at), usedAt: row.used_at ?? null };
+  }
+
+  // ------------------------------------------------------- send approvals (Draft Mode)
+
+  /** Marks a Draft Mode draft as waiting for the manager. Keeps an existing row. */
+  sendPending(messageId: string): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO send_approvals (message_id, approved_at, approved_by, used_at) VALUES (?, NULL, NULL, NULL)')
+      .run(messageId);
+  }
+
+  /**
+   * Records the manager's approval to send a draft. Allowed when the draft waits
+   * for it, or when an earlier approval was used. False when an unused approval exists.
+   */
+  sendApprove(messageId: string, approvedBy: string, now: string): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT INTO send_approvals (message_id, approved_at, approved_by, used_at)
+         VALUES (?, ?, ?, NULL)
+         ON CONFLICT (message_id) DO UPDATE SET
+           approved_at = excluded.approved_at,
+           approved_by = excluded.approved_by,
+           used_at = NULL
+         WHERE send_approvals.used_at IS NOT NULL OR send_approvals.approved_at IS NULL`,
+      )
+      .run(messageId, now, approvedBy);
+    return Number(result.changes) > 0;
+  }
+
+  /** Uses the approval once. False when there is none, it is pending, or it was already used. */
+  sendConsume(messageId: string, now: string): boolean {
+    const result = this.db
+      .prepare(
+        'UPDATE send_approvals SET used_at = ? WHERE message_id = ? AND used_at IS NULL AND approved_at IS NOT NULL',
+      )
+      .run(now, messageId);
+    return Number(result.changes) > 0;
+  }
+
+  sendApprovalFor(messageId: string): { approvedAt: string | null; approvedBy: string | null; usedAt: string | null } | null {
+    const row = this.db
+      .prepare('SELECT approved_at, approved_by, used_at FROM send_approvals WHERE message_id = ?')
+      .get(messageId) as { approved_at?: string | null; approved_by?: string | null; used_at?: string | null } | undefined;
+    if (!row) {
+      return null;
+    }
+    return {
+      approvedAt: row.approved_at ?? null,
+      approvedBy: row.approved_by ?? null,
+      usedAt: row.used_at ?? null,
+    };
   }
 
   // ----------------------------------------------------------------- audit

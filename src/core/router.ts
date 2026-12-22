@@ -279,6 +279,29 @@ export class Router {
     });
   }
 
+  /**
+   * Draft Mode: the manager approves the send of one draft (already in the
+   * editor). Single use. The next run sends it; without this, nothing is sent.
+   */
+  approveSend(messageId: string, approvedBy: string): void {
+    const message = this.store.getMessage(messageId);
+    if (!message) {
+      throw new Error(`Unknown message: ${messageId}`);
+    }
+    if (message.status !== 'draft') {
+      throw new Error(`Message ${messageId} is '${message.status}', not a draft; nothing to approve`);
+    }
+    const now = this.now();
+    if (!this.store.sendApprove(messageId, approvedBy, now.toISOString())) {
+      throw new Error(`Message ${messageId} already has an unused send approval`);
+    }
+    this.store.appendEvent({
+      taskId: message.taskId,
+      type: 'SendApproved',
+      payload: { messageId, approvedBy, v: 1, taskId: message.taskId, correlationId: message.correlationId, step: null },
+    });
+  }
+
   /** Test seam: the notifier this router uses (so tests can check announcement rules). */
   notifierForTests(): Notifier {
     return this.notifier;

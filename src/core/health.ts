@@ -45,6 +45,19 @@ export async function buildHealthReport(
   for (const adapter of adapters) {
     checked.push(await checkAdapter(adapter));
   }
+  return assemble(store, checked, now);
+}
+
+/**
+ * Store-only report (Commit 7, open item 26). The ops CLI has no adapters and
+ * never opens the browser, so it reports the database state only. Browser
+ * checks are a separate, explicit, read-only step: `npm run live-check`.
+ */
+export function buildStoreHealth(store: Store, now: Date = new Date()): HealthReport {
+  return assemble(store, [], now);
+}
+
+function assemble(store: Store, checked: AdapterHealth[], now: Date): HealthReport {
   const emergencyStop = store.emergencyStop() !== null;
   return {
     schema: 'nova.health/1',

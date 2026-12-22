@@ -41,7 +41,9 @@ export type AuditEventType =
   | 'ResendApproved'
   | 'ResendUsed'
   | 'EmergencyStop'
-  | 'EmergencyStopCleared';
+  | 'EmergencyStopCleared'
+  | 'SendApproved'
+  | 'SendUsed';
 
 /**
  * Why a task stopped before its end. The three kinds are the ones the manager
@@ -135,7 +137,19 @@ export interface BrowserController {
 export interface LocatorRegistry {
   adapterId: string;
   adapterVersion: string;
+  /** Version of the site's DOM the registry was calibrated against. */
   domVersion: string;
+  /**
+   * Version of this selector set (Commit 7). Independent of the adapter's code
+   * version: a selector change bumps this, a code change does not have to.
+   */
+  registryVersion?: string;
+  /**
+   * Expected DOM fingerprint, recorded from a real page with the live-check
+   * command. Missing or null means not calibrated yet. A different fingerprint
+   * is a DOM change: the adapter reports it as degraded before any action.
+   */
+  fingerprint?: string | null;
   /** Selector name -> CSS selector. */
   locators: Record<string, string>;
   /** Locator names that must exist for the page to count as ready. */
@@ -166,6 +180,10 @@ export interface CapabilityMetadata {
   requiredLocators: string[];
   missingLocators: string[];
   foundLocators: string[];
+  /** Commit 7: the selector-set version and the DOM fingerprint, when the adapter has them. */
+  registryVersion?: string | null;
+  fingerprint?: string | null;
+  fingerprintCalibrated?: boolean;
 }
 
 export interface Capability {

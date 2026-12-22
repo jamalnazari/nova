@@ -1,6 +1,7 @@
 import { AuditTrail } from './core/audit.js';
 import { ConsoleNoticeSink, Notifier } from './core/notifier.js';
 import { buildMetrics } from './core/metrics.js';
+import { buildStoreHealth } from './core/health.js';
 import { Orchestrator } from './core/orchestrator.js';
 import { Router } from './core/router.js';
 import type { Store } from './core/store.js';
@@ -42,6 +43,7 @@ export const usage = [
   '  ops stop [--by <name>] [--reason <text>]',
   '  ops clear-stop [--by <name>]',
   '  ops metrics [--since <ISO time>]',
+  '  ops health',
 ].join('\n');
 
 function flag(args: string[], name: string): string | undefined {
@@ -159,6 +161,12 @@ export function runOpsCommand(store: Store, argv: string[], io: OpsIo): number {
       }
       io.out(JSON.stringify(buildMetrics(store, since), null, 2));
       return 0;
+    }
+    case 'health': {
+      // Store only: no adapters, no browser. The report says so itself.
+      const report = { ...buildStoreHealth(store), browserChecks: 'not run: ops has no adapters; use npm run live-check on the manager laptop' };
+      io.out(JSON.stringify(report, null, 2));
+      return report.ok ? 0 : 1;
     }
     case 'clear-stop': {
       const cleared = router.clearEmergencyStop(flag(args, '--by') ?? 'manager');

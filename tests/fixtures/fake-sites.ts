@@ -1,5 +1,7 @@
 import { JSDOM } from 'jsdom';
 
+type JsdomDocument = InstanceType<typeof JSDOM>['window']['document'];
+
 import { assertSafeScript } from '../../src/browser/session-guard.js';
 import type { BrowserController, Tab } from '../../src/core/contracts.js';
 
@@ -44,7 +46,7 @@ const PROFILES: Record<FakeSite, SiteProfile> = {
     url: 'https://chatgpt.com/c/fixture',
     body: `<main><div id="thread"></div></main><div id="panel-host"></div>
       <form><div id="composer"><div id="editor" contenteditable="true" class="ProseMirror"></div></div>
-      <button id="send" data-testid="send-button" aria-label="Send" disabled></button></form>`,
+      <button type="button" id="send" data-testid="send-button" aria-label="Send" disabled></button></form>`,
     stopMarkup: '<button data-testid="stop-button" aria-label="Stop generating"></button>',
     turn: (role) => ({ tag: 'div', attrs: { 'data-message-author-role': role } }),
   },
@@ -53,7 +55,7 @@ const PROFILES: Record<FakeSite, SiteProfile> = {
     url: 'https://gemini.google.com/app/fixture',
     body: `<main><div id="thread"></div></main><div id="panel-host"></div>
       <form><rich-textarea><div id="editor" contenteditable="true"></div></rich-textarea>
-      <button id="send" aria-label="ارسال کردن پیام" disabled></button></form>`,
+      <button type="button" id="send" aria-label="ارسال کردن پیام" disabled></button></form>`,
     stopMarkup: '<button aria-label="توقف"></button>',
     turn: (role) => (role === 'user' ? { tag: 'user-query', attrs: {} } : { tag: 'model-response', attrs: {} }),
   },
@@ -62,7 +64,7 @@ const PROFILES: Record<FakeSite, SiteProfile> = {
     url: 'https://arena.ai/c/fixture',
     body: `<main><div id="thread"></div></main><div id="panel-host"></div>
       <form><div id="editor" class="tiptap ProseMirror" contenteditable="true"></div>
-      <button id="send" aria-label="Send message" disabled></button></form>`,
+      <button type="button" id="send" aria-label="Send message" disabled></button></form>`,
     stopMarkup: '<button aria-label="Stop"></button>',
     turn: (role) => ({ tag: 'div', attrs: { 'data-turn-role': role } }),
   },
@@ -167,6 +169,15 @@ export class FakeSitesBrowser implements BrowserController {
       state.pending.shift();
       this.postAnswer(state);
     }
+  }
+
+  /**
+   * Changes one site's page, as a site update would (Commit 7 drift tests).
+   * The change gets the live document; the fake keeps its own references, so
+   * changes should move or add nodes, not replace the editor or send button.
+   */
+  mutate(site: FakeSite, change: (doc: JsdomDocument) => void): void {
+    change(this.state(site).dom.window.document);
   }
 
   // ------------------------------------------------------------ internals

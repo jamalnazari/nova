@@ -21,6 +21,9 @@ export const ARENA_LOCATORS: LocatorRegistry = {
   adapterId: ARENA_ADAPTER_ID,
   adapterVersion: ARENA_ADAPTER_VERSION,
   domVersion: 'arena-dom-2026-12-22',
+  registryVersion: '0.1.0',
+  // Null until calibrated on the manager's Chrome with `npm run live-check`.
+  fingerprint: null,
   locators: {
     editor: 'div.tiptap.ProseMirror',
     sendButton: 'button[aria-label="Send message"]',

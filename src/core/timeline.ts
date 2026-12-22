@@ -73,6 +73,10 @@ function summarize(type: string, p: Record<string, unknown>): string {
       return `resend approved for message ${text(p, 'messageId')} by ${text(p, 'approvedBy')}`;
     case 'ResendUsed':
       return `resend approval used for message ${text(p, 'messageId')}`;
+    case 'SendApproved':
+      return `send approved for message ${text(p, 'messageId')} by ${text(p, 'approvedBy')}`;
+    case 'SendUsed':
+      return `send approval used for message ${text(p, 'messageId')}`;
     case 'MessageQueued':
       return `-> ${text(p, 'toId')}`;
     case 'AdapterReady':

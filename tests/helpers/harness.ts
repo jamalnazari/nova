@@ -64,6 +64,7 @@ export interface HarnessOptions {
   approval?: SwitchApproval;
   browser?: BrowserController;
   readReplyTimeoutMs?: number;
+  draftMode?: boolean;
   rateLimitRetryMs?: number;
   leaseMs?: number;
   owner?: string;
@@ -90,6 +91,7 @@ export function makeHarness(options: HarnessOptions): Harness {
       readReplyTimeoutMs: options.readReplyTimeoutMs ?? 50,
       retryDelayMs: 0,
       rateLimitRetryMs: options.rateLimitRetryMs,
+      draftMode: options.draftMode,
       now: clock.now,
     });
     const notifier = new Notifier(store, [sink]);
