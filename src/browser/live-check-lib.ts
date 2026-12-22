@@ -69,6 +69,6 @@ export async function runLiveCheck(
   return { schema: LIVE_CHECK_SCHEMA, at: at.toISOString(), readOnly: true, sites, notes };
 }
 
-function emptyRegistry(adapterId: string, adapterVersion: string): LocatorRegistry {
+export function emptyRegistry(adapterId: string, adapterVersion: string): LocatorRegistry {
   return { adapterId, adapterVersion, domVersion: '', locators: {} };
 }

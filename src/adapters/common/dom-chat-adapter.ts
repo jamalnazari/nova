@@ -14,6 +14,7 @@ import {
   RateLimitedError,
   TransientError,
 } from '../../core/errors.js';
+import { normalizeTargetLabel, normalizeTitle, type TargetStatus } from './target-check.js';
 
 /**
  * Shared base for chat-website adapters (Commit 4, extended in 6 and 7).
@@ -94,6 +95,14 @@ export interface DomChatAdapterOptions {
    * Tests leave it off, so an uncalibrated registry still works on fixtures.
    */
   requireFingerprint?: boolean;
+  /**
+   * Safe Target Verification (Commit 11). When on, write() and send() refuse
+   * unless the open chat's title equals `targetLabel`. Messengers turn it on;
+   * the chat sites leave it off (their tab is their own conversation).
+   */
+  requireTarget?: boolean;
+  /** The agreed chat title (see target-check.ts). Null or blank means not configured. */
+  targetLabel?: string | null;
 }
 
 /** Read-only snapshot of a site tab (schema nova.observe/1). Counts and flags only. */
@@ -168,6 +177,8 @@ export class DomChatAdapter implements SiteAdapter {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly tabCheckMs: number;
   private readonly requireFingerprint: boolean;
+  private readonly requireTarget: boolean;
+  private readonly targetLabel: string | null;
   private readonly label: string;
   private readonly hosts: readonly string[];
   private readonly openHint: string;
@@ -193,6 +204,15 @@ export class DomChatAdapter implements SiteAdapter {
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.tabCheckMs = options.tabCheckMs ?? DEFAULT_TAB_CHECK_MS;
     this.requireFingerprint = options.requireFingerprint ?? false;
+    this.requireTarget = options.requireTarget ?? false;
+    const label = options.targetLabel ?? '';
+    // Invalid labels throw here, at construction, so a bad setting never reaches a page.
+    this.targetLabel = label.trim().length > 0 ? normalizeTargetLabel(label) : null;
+  }
+
+  /** True when this adapter refuses to act unless the open chat is the agreed target. */
+  get requiresTarget(): boolean {
+    return this.requireTarget;
   }
 
   async connect(ctx: AdapterContext): Promise<void> {
@@ -232,6 +252,15 @@ export class DomChatAdapter implements SiteAdapter {
     if (probe?.signedOut) {
       throw new HumanInterventionRequiredError(`Log in to ${this.label} yourself, then continue.`, this.id);
     }
+    // Safe Target: a wrong or unconfigured chat is a human step, not a degraded page.
+    let targetOk = !this.requireTarget;
+    let targetDetail: string | undefined;
+    if (this.requireTarget && tabOpen && probe) {
+      await this.assertTarget();
+      targetOk = true;
+    } else if (this.requireTarget) {
+      targetDetail = 'no chat to check the target against';
+    }
     const editor = probe?.editor ?? false;
     const blocking = probe?.blocking ?? false;
     const found = probe ? Object.keys(probe.presence).filter((name) => probe.presence[name]) : [];
@@ -264,7 +293,7 @@ export class DomChatAdapter implements SiteAdapter {
       contractVersion: this.contractVersion,
       domVersion: this.domVersion,
       features: {
-        ready: tabOpen && missing.length === 0 && !panelIsFailure && fingerprintOk,
+        ready: tabOpen && missing.length === 0 && !panelIsFailure && fingerprintOk && targetOk,
         editor,
         sendButton: probe?.sendFound ?? false,
         panelOpen: blocking,
@@ -283,6 +312,7 @@ export class DomChatAdapter implements SiteAdapter {
           detail: blocking && this.transientPanel ? 'expected panel open; closed before the next write' : undefined,
         },
         { name: 'dom-fingerprint', ok: fingerprintOk, detail: fingerprintDetail },
+        ...(this.requireTarget ? [{ name: 'safe-target', ok: targetOk, detail: targetDetail }] : []),
       ],
       metadata: {
         locatorsVersion: this.domVersion,
@@ -362,6 +392,8 @@ export class DomChatAdapter implements SiteAdapter {
     if (probe.signedOut) {
       throw new HumanInterventionRequiredError(`Log in to ${this.label} yourself, then continue.`, this.id);
     }
+    // Before focus(): focusing the editor of a wrong chat is already a side effect.
+    await this.assertTarget();
     const focus = await this.evalPage<{ found: boolean; length: number }>(this.focusScript());
     if (!focus.found) {
       throw new AdapterDegradedError(`${this.label} editor not found`, this.id, this.domVersion);
@@ -429,6 +461,8 @@ export class DomChatAdapter implements SiteAdapter {
       throw new TransientError(`The ${this.label} send button is not enabled yet`, this.id);
     }
 
+    // Re-checked right before the click: the manager may have switched chats since write().
+    await this.assertTarget();
     this.matchesBeforeClick = await this.countMatches();
     this.state = 'clicking';
     const result = await this.evalPage<{ clicked: boolean }>(this.clickSendScript());
@@ -561,7 +595,69 @@ export class DomChatAdapter implements SiteAdapter {
     };
   }
 
+  /**
+   * Safe Target status of the open chat (Commit 11). Read-only: the page compares
+   * the title with the agreed label and returns a yes or no. The title itself
+   * is never returned.
+   */
+  async targetStatus(): Promise<TargetStatus> {
+    if (!this.requireTarget) {
+      return 'not-required';
+    }
+    if (this.targetLabel === null) {
+      return 'not-configured';
+    }
+    await this.ensureTab();
+    const result = await this.evalPage<{ present: boolean; matches: boolean }>(this.targetScript(this.targetLabel));
+    if (!result.present) {
+      return 'no-title';
+    }
+    return result.matches ? 'match' : 'mismatch';
+  }
+
+  /**
+   * Calibration (Commit 11): how many elements each locator matches, and which
+   * locators are required. Numbers and names only, never text. -1 = invalid selector.
+   */
+  async calibrationProbe(): Promise<{ required: string[]; counts: Record<string, number> }> {
+    await this.ensureTab();
+    const counts = await this.evalPage<Record<string, number>>(
+      this.script(`
+        const out = {};
+        for (const name of Object.keys(S)) {
+          try { out[name] = document.querySelectorAll(S[name]).length; } catch (e) { out[name] = -1; }
+        }
+        return out;
+      `),
+    );
+    return { required: [...this.required], counts };
+  }
+
   // ------------------------------------------------------------ internals
+
+  /** Throws unless the open chat is the agreed target. Called before any typing or click. */
+  private async assertTarget(): Promise<void> {
+    const status = await this.targetStatus();
+    if (status === 'match' || status === 'not-required') {
+      return;
+    }
+    if (status === 'not-configured') {
+      throw new HumanInterventionRequiredError(
+        `${this.label} has no agreed target chat. Set its target label (see docs/commit-11-notes.md), then continue.`,
+        this.id,
+      );
+    }
+    if (status === 'no-title') {
+      throw new HumanInterventionRequiredError(
+        `Open the agreed ${this.label} chat: this page shows no chat title to check.`,
+        this.id,
+      );
+    }
+    throw new HumanInterventionRequiredError(
+      `Open the agreed ${this.label} chat before continuing: the open chat is not the target.`,
+      this.id,
+    );
+  }
 
   private requireBrowser(): BrowserController {
     if (!this.browser) {
@@ -673,6 +769,16 @@ export class DomChatAdapter implements SiteAdapter {
   /** Every script is built here, from the registry. Message text is never placed in a script. */
   private script(body: string): string {
     return `(() => { const S = ${JSON.stringify(this.locators)}; const D = ${JSON.stringify(this.dismissButtonText === null ? null : this.dismissButtonText.toLowerCase())}; const q = (k) => document.querySelector(S[k]); const flat = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase(); ${body} })()`;
+  }
+
+  /** The comparison runs in the page: only `present` and `matches` come back. */
+  private targetScript(label: string): string {
+    return this.script(`
+      const el = S.chatTitle ? q('chatTitle') : null;
+      if (!el) return { present: false, matches: false };
+      const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim().normalize('NFC');
+      return { present: true, matches: norm(el.textContent) === ${JSON.stringify(normalizeTitle(label))} };
+    `);
   }
 
   private probeScript(): string {

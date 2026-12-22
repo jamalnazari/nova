@@ -14,7 +14,7 @@ import { RouteValidationError } from '../src/core/router.js';
 import { buildHealthReport } from '../src/core/health.js';
 import { buildMetrics } from '../src/core/metrics.js';
 import { buildTimeline, formatTimeline } from '../src/core/timeline.js';
-import { FakeSitesBrowser } from './fixtures/fake-sites.js';
+import { FIXTURE_CHAT_TITLE, FakeSitesBrowser } from './fixtures/fake-sites.js';
 import { closeQuietly, makeHarness } from './helpers/harness.js';
 
 /**
@@ -38,9 +38,9 @@ const FAST = { sendEnableMs: 200, sendVerifyMs: 60, recoverMs: 300, pollMs: 5 };
 function freshAdapters(): SiteAdapter[] {
   return [
     new ChatGptAdapter({ timeouts: FAST }),
-    new TelegramWebAdapter({ timeouts: FAST }),
-    new RubikaWebAdapter({ timeouts: FAST }),
-    new EitaaWebAdapter({ timeouts: FAST }),
+    new TelegramWebAdapter({ timeouts: FAST, targetLabel: FIXTURE_CHAT_TITLE }),
+    new RubikaWebAdapter({ timeouts: FAST, targetLabel: FIXTURE_CHAT_TITLE }),
+    new EitaaWebAdapter({ timeouts: FAST, targetLabel: FIXTURE_CHAT_TITLE }),
     new GeminiAdapter({ timeouts: FAST }),
   ];
 }

@@ -1,17 +1,6 @@
-import { ArenaAdapter } from '../adapters/arena/arena-adapter.js';
-import { ARENA_HOSTS } from '../adapters/arena/locators.js';
-import { ChatGptAdapter } from '../adapters/chatgpt/chatgpt-adapter.js';
-import { CHATGPT_HOSTS } from '../adapters/chatgpt/locators.js';
-import { GeminiAdapter } from '../adapters/gemini/gemini-adapter.js';
-import { GEMINI_HOSTS } from '../adapters/gemini/locators.js';
-import { EitaaWebAdapter } from '../adapters/eitaa-web/eitaa-web-adapter.js';
-import { EITAA_WEB_HOSTS } from '../adapters/eitaa-web/locators.js';
-import { RubikaWebAdapter } from '../adapters/rubika-web/rubika-web-adapter.js';
-import { RUBIKA_WEB_HOSTS } from '../adapters/rubika-web/locators.js';
-import { TelegramWebAdapter } from '../adapters/telegram-web/telegram-web-adapter.js';
-import { TELEGRAM_WEB_HOSTS } from '../adapters/telegram-web/locators.js';
 import { PlaywrightBrowserController } from './playwright-browser-controller.js';
 import { LiveCheckUsageError, liveCheckEndpoint, runLiveCheck } from './live-check-lib.js';
+import { SITE_HOSTS, createSiteTargets } from './site-set.js';
 
 /**
  * Read-only live check on the manager's Chrome (Commit 7). Run it on the
@@ -20,7 +9,7 @@ import { LiveCheckUsageError, liveCheckEndpoint, runLiveCheck } from './live-che
  *   NOVA_CDP_URL=http://127.0.0.1:9222 npm run live-check
  *
  * It connects over CDP, observes each site's tab, prints a JSON report and
- * disconnects. The allowlist is the three sites' own hosts, so no other tab
+ * disconnects. The allowlist is the six sites' own hosts, so no other tab
  * can be read. See docs/manager-live-check-guide.md.
  */
 async function main(): Promise<number> {
@@ -35,23 +24,8 @@ async function main(): Promise<number> {
     throw error;
   }
 
-  const adapters = [
-    new ChatGptAdapter(),
-    new GeminiAdapter(),
-    new ArenaAdapter(),
-    new TelegramWebAdapter(),
-    new RubikaWebAdapter(),
-    new EitaaWebAdapter(),
-  ];
-  const allowedHosts = [
-    ...CHATGPT_HOSTS,
-    ...GEMINI_HOSTS,
-    ...ARENA_HOSTS,
-    ...TELEGRAM_WEB_HOSTS,
-    ...RUBIKA_WEB_HOSTS,
-    ...EITAA_WEB_HOSTS,
-  ];
-  const controller = new PlaywrightBrowserController({ endpoint, allowedHosts: [...allowedHosts] });
+  const adapters = createSiteTargets(process.env).map((target) => target.adapter);
+  const controller = new PlaywrightBrowserController({ endpoint, allowedHosts: [...SITE_HOSTS] });
   await controller.connect();
   try {
     const report = await runLiveCheck(controller, adapters, new Date());
