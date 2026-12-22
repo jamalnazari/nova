@@ -3,6 +3,7 @@ import {
   AdapterDegradedError,
   HumanInterventionRequiredError,
   RateLimitedError,
+  TransientError,
 } from '../errors.js';
 
 /**
@@ -150,7 +151,7 @@ export class MockSiteAdapter implements SiteAdapter {
       case 'humanIntervention':
         throw new HumanInterventionRequiredError(message, this.id);
       default:
-        throw new Error(message);
+        throw new TransientError(message, this.id);
     }
   }
 }

@@ -208,11 +208,19 @@ export interface ContactResult {
   errorMessage?: string;
 }
 
+export interface ContactCapability {
+  adapterId: string;
+  adapterVersion: string;
+  contractVersion: string;
+  ok: boolean;
+  detail?: string;
+}
+
 export interface ContactAdapter {
   readonly id: string;
   readonly version: string;
   readonly contractVersion: string;
-  capabilityCheck(): Promise<ProviderCapability>;
+  capabilityCheck(): Promise<ContactCapability>;
   addContact(contact: ContactInput): Promise<ContactResult>;
 }
 

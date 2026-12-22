@@ -14,6 +14,8 @@ import {
   HumanInterventionRequiredError,
   NovaError,
   RateLimitedError,
+  SessionGuardError,
+  TransientError,
   isRetryable,
 } from '../src/core/errors.js';
 import { MockProvider } from '../src/core/mock/mock-provider.js';
@@ -46,7 +48,11 @@ test('only degraded pages and human-only blocks are never retried', () => {
   assert.equal(isRetryable(new AdapterDegradedError('x')), false);
   assert.equal(isRetryable(new HumanInterventionRequiredError('x')), false);
   assert.equal(isRetryable(new RateLimitedError('x')), true);
-  assert.equal(isRetryable(new Error('network blip')), true);
+  assert.equal(isRetryable(new TransientError('timeout')), true);
+  // Explicit whitelist: an unknown error is not retried.
+  assert.equal(isRetryable(new Error('network blip')), false);
+  assert.equal(isRetryable(new SessionGuardError('refused')), false);
+  assert.equal(isRetryable('a string'), false);
 });
 
 test('the contract version is one shared constant and adapters report it', () => {

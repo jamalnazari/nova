@@ -8,7 +8,7 @@
 
 ## وضعیت
 
-`v0.1` در حال ساخت است. Commit 1 (قراردادها، State Machine، آداپتور ساختگی و Audit Trail) در `main` است. Commit 2 (قراردادها کامل، خطاهای استاندارد، نسخه‌بندی قرارداد و تست capabilityCheck) در این branch است و تست‌شده است.
+`v0.1` در حال ساخت است. Commit 1 (قراردادها، State Machine، آداپتور ساختگی و Audit Trail) در `main` است. Commit 2 (قراردادها کامل، خطاهای استاندارد، نسخه‌بندی قرارداد) در `main` است. Commit 3 (کنترلر CDP روی Chrome نصب‌شده، Session Guard، مدیریت تب) در این branch است و فقط با Chrome ساختگی تست شده؛ تست زنده فقط با اجازهٔ مدیر.
 هیچ مرورگر یا حساب واقعی در این مرحله لمس نمی‌شود — همه‌چیز روی Mock اجرا می‌شود.
 
 ## ساختار
@@ -16,6 +16,7 @@
 ```
 src/core/     هسته: قراردادها، خطاهای استاندارد، ماشین حالت، ذخیره‌سازی، Audit Trail، Orchestrator
 src/core/mock/  آداپتور، مرورگر و Provider ساختگی (جایگزین Chrome تا Commit 3)
+src/browser/  کنترلر Chrome از طریق CDP و Session Guard (Commit 3)
 src/cli.ts    دموی خط فرمان
 tests/        تست‌ها با node:test
 docs/         سند مشخصات و یادداشت هر Commit
@@ -27,6 +28,7 @@ docs/         سند مشخصات و یادداشت هر Commit
 npm install
 npm test        # تست‌ها
 npm run demo    # یک رلهٔ کامل روی آداپتورهای ساختگی + Audit Trail
+npm run browser-demo  # فهرست تب‌ها و ۲۰ خط آخر یک تب مجاز (نیاز به Chrome با CDP)
 ```
 
 ## اصول
