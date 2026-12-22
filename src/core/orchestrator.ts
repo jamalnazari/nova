@@ -14,6 +14,7 @@ import type { AuditTrail } from './audit.js';
 import type { NovaEventBus } from './events.js';
 import { assertTransition, isTerminal } from './state-machine.js';
 import type { Store } from './store.js';
+import { redactText } from './redact.js';
 
 /**
  * Workflow Engine / Orchestrator.
@@ -103,6 +104,7 @@ export class Orchestrator {
   private readonly retryDelayMs: number;
   private readonly adapters = new Map<string, SiteAdapter>();
   private readonly connected = new Set<string>();
+  private readonly connecting = new Map<string, Promise<void>>();
 
   constructor(options: OrchestratorOptions) {
     this.store = options.store;
@@ -232,7 +234,7 @@ export class Orchestrator {
 
     try {
       for (const step of steps) {
-        const body = step.body.replace('{{prev}}', previousReply);
+        const body = step.body.replaceAll('{{prev}}', previousReply);
         const outcome = await this.runHop(task, step, body);
 
         if (outcome.paused) {
@@ -337,6 +339,11 @@ export class Orchestrator {
       adapterVersion: adapter.version,
       domVersion: capability.domVersion,
     });
+    this.store.appendEvent({
+      taskId: task.id,
+      type: 'AdapterReady',
+      payload: { adapterId: adapter.id, adapterVersion: adapter.version },
+    });
     this.events?.emitEvent('AdapterReady', {
       taskId: task.id,
       adapterId: adapter.id,
@@ -359,6 +366,11 @@ export class Orchestrator {
         fromId: step.toAdapterId,
         length: reply.length,
       });
+      this.store.appendEvent({
+        taskId: task.id,
+        type: 'ReplyReceived',
+        payload: { fromId: step.toAdapterId, length: reply.length },
+      });
       this.events?.emitEvent('ReplyReceived', {
         taskId: task.id,
         fromId: step.toAdapterId,
@@ -367,9 +379,15 @@ export class Orchestrator {
       return { reply, sent: false, paused: false };
     }
 
+    // An earlier send failed for good: do not send again without the manager.
+    if (existing && existing.status === 'failed') {
+      this.pause(task, `an earlier send to '${adapter.id}' failed; confirm before sending again`);
+      return { reply: '', sent: false, paused: true };
+    }
+
     const approved = await this.approval.requestApproval({
       adapterId: adapter.id,
-      preview: body.slice(0, 200),
+      preview: redactText(body.slice(0, 200)),
     });
     if (!approved) {
       this.pause(task, `send to '${adapter.id}' was not approved`);
@@ -393,11 +411,16 @@ export class Orchestrator {
       this.store.insertMessage(message);
     }
 
-    await this.withRetry(() => adapter.write(body));
+    await this.withRetry(() => this.recoverOnError(adapter, () => adapter.write(body)));
     // Marked as sent before the actual send: if we crash mid-send we must not
     // resend on resume, we ask the manager.
     this.store.updateMessage(message.id, 'sent', null);
-    await this.withRetry(() => adapter.send());
+    try {
+      await this.withRetry(() => this.recoverOnError(adapter, () => adapter.send()));
+    } catch (error) {
+      this.store.updateMessage(message.id, 'failed', null);
+      throw error;
+    }
 
     this.audit.record('MessageSent', {
       taskId: task.id,
@@ -428,6 +451,11 @@ export class Orchestrator {
       correlationId: task.correlationId,
       fromId: step.toAdapterId,
       length: reply.length,
+    });
+    this.store.appendEvent({
+      taskId: task.id,
+      type: 'ReplyReceived',
+      payload: { fromId: step.toAdapterId, length: reply.length },
     });
     this.events?.emitEvent('ReplyReceived', {
       taskId: task.id,
@@ -460,10 +488,36 @@ export class Orchestrator {
     }
   }
 
-  private async ensureConnected(adapter: SiteAdapter): Promise<void> {
-    if (this.connected.has(adapter.id)) {
-      return;
+  /** Runs an operation and, if it fails, lets the adapter put the page back in order. */
+  private async recoverOnError(adapter: SiteAdapter, operation: () => Promise<void>): Promise<void> {
+    try {
+      await operation();
+    } catch (error) {
+      try {
+        await adapter.recover();
+      } catch {
+        // Recovery is best effort; the retry loop decides what happens next.
+      }
+      throw error;
     }
+  }
+
+  /** Concurrent callers share one connect() per adapter. */
+  private ensureConnected(adapter: SiteAdapter): Promise<void> {
+    if (this.connected.has(adapter.id)) {
+      return Promise.resolve();
+    }
+    let pending = this.connecting.get(adapter.id);
+    if (!pending) {
+      pending = this.connectAdapter(adapter).finally(() => {
+        this.connecting.delete(adapter.id);
+      });
+      this.connecting.set(adapter.id, pending);
+    }
+    return pending;
+  }
+
+  private async connectAdapter(adapter: SiteAdapter): Promise<void> {
     const locators =
       this.locators[adapter.id] ??
       ({

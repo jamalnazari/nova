@@ -117,3 +117,19 @@ npm run demo      # یک رلهٔ کامل روی آداپتورهای ساخت�
 **نکته:** دیتابیس‌های ساخته‌شده با ساختار قبل از این Commit، FOREIGN KEY ندارند؛ migration قدیمی FKها را اضافه نمی‌کند. دیتابیس دمو (`data/`) در `.gitignore` است و در صورت نیاز دوباره ساخته می‌شود.
 
 **نتیجه تست‌ها:** `npm test` → ۲۸ تست، ۲۸ سبز، ۰ شکست.
+
+## ۸. تکمیل Commit 1 پس از تأیید نهایی Gemini
+
+| بند Gemini | وضعیت | تغییر |
+|---|---|---|
+| `{{prev}}` همه‌جانبه جایگزین شود | ✅ | `replaceAll`؛ تست «{{prev}} is replaced everywhere» |
+| resume با previousReply درست | ✅ | hopهای موفق با reply ذخیره‌شده برمی‌گردند؛ تست «resume rebuilds the previous reply» |
+| شکست قطعی `send` وضعیت پیام را ثبت کند | ✅ | وضعیت جدید `failed`؛ اجرای بعدی بدون تأیید مدیر دوباره ارسال نمی‌کند (WAITING_FOR_USER)؛ تست «a send that fails for good» |
+| `AdapterReady` و `ReplyReceived` در `task_events` | ✅ | تست «stored as task events» |
+| `recover()` وقتی write/send خطا می‌دهد | ✅ | `recoverOnError`؛ خطای recover خودش خطای اصلی را نمی‌پوشاند؛ تست «failed write asks the adapter to recover» |
+| اتصال تکراری در `ensureConnected` | ✅ | درخواست‌های همزمان یک `connect` مشترک دارند؛ تست «concurrent runs connect each adapter once» |
+| `redactText` روی preview تأیید | ✅ | تست «approval previews are redacted» |
+
+**ریسک باقی‌مانده برای Commit 4:** `send` پس از خطای گذرا دوباره اجرا می‌شود (تست «transient failure is retried» همین رفتار را ثبت کرده). اگر ارسال اول واقعاً انجام شده بوده باشد، پیام دوبار می‌رود. در Commit 4 پیش از تلاش دوباره باید پاسخ/متن صفحه بررسی شود که پیام واقعاً ارسال نشده باشد. تا آن زمان این ریسک در PR ثبت است.
+
+**نتیجه تست‌ها:** `npm test` → ۳۴ تست، ۳۴ سبز، ۰ شکست.

@@ -339,3 +339,163 @@ test('a crash in the middle of a send resumes without sending the message twice'
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('{{prev}} is replaced everywhere in a body, not only the first time', async () => {
+  const gemini = new MockSiteAdapter({ id: 'gemini', replies: ['R1'] });
+  const chatgpt = new MockSiteAdapter({ id: 'chatgpt', replies: ['chatgpt reply'] });
+  const { dir, store, orchestrator } = setup({ adapters: [gemini, chatgpt] });
+  try {
+    const task = await orchestrator.createTask(
+      [
+        { toAdapterId: 'gemini', body: 'first', subject: 's1' },
+        { toAdapterId: 'chatgpt', body: '{{prev}} and {{prev}}', subject: 's2' },
+      ],
+      { correlationId: 'corr-replace' },
+    );
+    await orchestrator.run(task.id);
+    assert.equal(chatgpt.drafts.at(-1), 'R1 and R1');
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resume rebuilds the previous reply from storage before writing the next hop', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nova-resume-'));
+  const dbPath = join(dir, 'nova.db');
+  try {
+    const firstStore = new Store(dbPath);
+    // The second hop's write succeeds, then the process dies before the
+    // orchestrator records the write: the message stays a draft.
+    class CrashingWriter extends MockSiteAdapter {
+      override async write(text: string): Promise<void> {
+        await super.write(text);
+        firstStore.close();
+      }
+    }
+    const gemini = new MockSiteAdapter({ id: 'gemini', replies: ['R1'] });
+    const crashing = new CrashingWriter({ id: 'chatgpt', replies: ['never read'] });
+    const first = new Orchestrator({
+      store: firstStore,
+      audit: new AuditTrail(firstStore),
+      adapters: [gemini, crashing],
+      readReplyTimeoutMs: 50,
+      retryDelayMs: 0,
+    });
+    const task = await relay(first);
+    await assert.rejects(first.run(task.id));
+
+    const secondStore = new Store(dbPath);
+    const gemini2 = new MockSiteAdapter({ id: 'gemini', replies: ['should not be read'] });
+    const chatgpt = new MockSiteAdapter({ id: 'chatgpt', replies: ['chatgpt reply'] });
+    const second = new Orchestrator({
+      store: secondStore,
+      audit: new AuditTrail(secondStore),
+      adapters: [gemini2, chatgpt],
+      readReplyTimeoutMs: 50,
+      retryDelayMs: 0,
+    });
+    const result = await second.run(task.id);
+
+    assert.equal(result.state, 'COMPLETED');
+    assert.equal(gemini2.countCalls('send'), 0);
+    assert.equal(chatgpt.drafts.at(-1), 'forward: R1'); // the stored reply, not an empty string
+    secondStore.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a send that fails for good is not repeated on retry without the manager', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nova-failed-'));
+  const dbPath = join(dir, 'nova.db');
+  try {
+    const firstStore = new Store(dbPath);
+    const broken = new MockSiteAdapter({
+      id: 'gemini',
+      replies: ['x'],
+      failOn: { method: 'send', times: 3 }, // every attempt fails
+    });
+    const first = new Orchestrator({
+      store: firstStore,
+      audit: new AuditTrail(firstStore),
+      adapters: [broken],
+      readReplyTimeoutMs: 50,
+      retryDelayMs: 0,
+    });
+    const task = await relay(first);
+    const failed = await first.run(task.id);
+    assert.equal(failed.state, 'FAILED');
+    assert.equal(broken.countCalls('send'), 3);
+    firstStore.close();
+
+    const secondStore = new Store(dbPath);
+    const healthy = new MockSiteAdapter({ id: 'gemini', replies: ['x'] });
+    const second = new Orchestrator({
+      store: secondStore,
+      audit: new AuditTrail(secondStore),
+      adapters: [healthy],
+      readReplyTimeoutMs: 50,
+      retryDelayMs: 0,
+    });
+    const retried = await second.retry(task.id);
+    const result = await second.run(retried.id);
+
+    assert.equal(result.state, 'WAITING_FOR_USER');
+    assert.equal(healthy.countCalls('send'), 0); // nothing sent without the manager
+    secondStore.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a failed write asks the adapter to recover', async () => {
+  const gemini = new MockSiteAdapter({
+    id: 'gemini',
+    replies: ['ok'],
+    failOn: { method: 'write', times: 1 },
+  });
+  const { dir, store, orchestrator } = setup({ adapters: [gemini] });
+  try {
+    const task = await orchestrator.createTask([{ toAdapterId: 'gemini', body: 'hi' }]);
+    const result = await orchestrator.run(task.id);
+    assert.equal(result.state, 'COMPLETED');
+    assert.equal(gemini.countCalls('recover'), 1);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('concurrent runs connect each adapter only once', async () => {
+  const gemini = new MockSiteAdapter({ id: 'gemini', replies: ['a', 'b'] });
+  const { dir, store, orchestrator } = setup({ adapters: [gemini] });
+  try {
+    const first = await orchestrator.createTask([{ toAdapterId: 'gemini', body: 'one' }]);
+    const second = await orchestrator.createTask([{ toAdapterId: 'gemini', body: 'two' }]);
+    await Promise.all([orchestrator.run(first.id), orchestrator.run(second.id)]);
+    assert.equal(gemini.countCalls('connect'), 1);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('adapter readiness and replies are stored as task events, and approval previews are redacted', async () => {
+  const gemini = new MockSiteAdapter({ id: 'gemini', replies: ['gemini reply'] });
+  const approval = new RecordingApproval(true);
+  const { dir, store, orchestrator } = setup({ adapters: [gemini], approval });
+  try {
+    const task = await orchestrator.createTask([
+      { toAdapterId: 'gemini', body: 'call 09351234567 about the order' },
+    ]);
+    await orchestrator.run(task.id);
+    const types = store.listEvents(task.id).map((event) => event.type);
+    assert.ok(types.includes('AdapterReady'));
+    assert.ok(types.includes('ReplyReceived'));
+    assert.ok(!approval.requests[0]?.preview.includes('09351234567'));
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

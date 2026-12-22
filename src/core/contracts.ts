@@ -55,7 +55,13 @@ export interface Task {
   updatedAt: string;
 }
 
-export type MessageStatus = 'draft' | 'sent' | 'received';
+/**
+ * draft    - stored, not yet written to the site
+ * sent     - sending started; a crash here means "maybe sent", so never resend blindly
+ * received - reply stored
+ * failed   - send failed after all retries; the manager must confirm before a resend
+ */
+export type MessageStatus = 'draft' | 'sent' | 'received' | 'failed';
 
 export interface Message {
   id: string;
