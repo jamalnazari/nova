@@ -290,3 +290,52 @@ test('a dropped connection never triggers an automatic re-send', async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a crash in the middle of a send resumes without sending the message twice', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nova-crash-'));
+  const dbPath = join(dir, 'nova.db');
+  try {
+    const firstStore = new Store(dbPath);
+
+    // The message leaves the browser, then the process dies before the
+    // orchestrator can record the send: the database is closed under it.
+    class CrashingAdapter extends MockSiteAdapter {
+      override async send(): Promise<void> {
+        await super.send();
+        firstStore.close();
+      }
+    }
+    const crashing = new CrashingAdapter({ id: 'gemini', replies: ['never read'] });
+    const first = new Orchestrator({
+      store: firstStore,
+      audit: new AuditTrail(firstStore),
+      adapters: [crashing],
+      readReplyTimeoutMs: 50,
+      retryDelayMs: 0,
+    });
+    const task = await relay(first);
+    await assert.rejects(first.run(task.id));
+    assert.equal(crashing.countCalls('send'), 1);
+
+    // A new process opens the same database and resumes the task.
+    const secondStore = new Store(dbPath);
+    const answering = new MockSiteAdapter({ id: 'gemini', replies: ['late reply'] });
+    const chatgpt = new MockSiteAdapter({ id: 'chatgpt', replies: ['chatgpt reply'] });
+    const second = new Orchestrator({
+      store: secondStore,
+      audit: new AuditTrail(secondStore),
+      adapters: [answering, chatgpt],
+      readReplyTimeoutMs: 50,
+      retryDelayMs: 0,
+    });
+    const result = await second.run(task.id);
+
+    assert.equal(result.state, 'COMPLETED');
+    assert.equal(answering.countCalls('send'), 0); // not sent again after the crash
+    assert.equal(chatgpt.countCalls('send'), 1);
+    assert.equal(secondStore.countMessages(), 2); // no duplicate rows
+    secondStore.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

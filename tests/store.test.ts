@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 
 import { AuditTrail } from '../src/core/audit.js';
 import { redactText } from '../src/core/redact.js';
 import { Store } from '../src/core/store.js';
 import type { Message, Task } from '../src/core/contracts.js';
+
+const runNode = promisify(execFile);
 
 function tempDb(): { store: Store; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), 'nova-store-'));
@@ -148,4 +152,53 @@ test('audit trail redacts secrets and phone numbers', () => {
 test('redaction keeps ordinary numbers readable', () => {
   assert.equal(redactText('hop 2 of 5'), 'hop 2 of 5');
   assert.equal(redactText('09351234567'), '[redacted]');
+});
+
+test('two processes write to the same WAL database while a third reads, without "database is locked"', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nova-wal-'));
+  const dbPath = join(dir, 'nova.db');
+  const storeUrl = new URL('../src/core/store.js', import.meta.url).href;
+  const perWriter = 400;
+  const writerScript = (writer: number) => `
+    const { Store } = await import(${JSON.stringify(storeUrl)});
+    const store = new Store(${JSON.stringify(dbPath)});
+    for (let i = 0; i < ${perWriter}; i += 1) {
+      store.appendEvent({ taskId: 'wal-task', type: 'MessageQueued', payload: { writer: ${writer}, i } });
+    }
+    store.close();
+  `;
+  try {
+    // Creating the schema first avoids a race between two fresh CREATE TABLE statements.
+    new Store(dbPath).close();
+
+    const writers = [1, 2].map((writer) =>
+      runNode(process.execPath, ['--input-type=module', '-e', writerScript(writer)], {
+        timeout: 60_000,
+      }),
+    );
+    const reader = new Store(dbPath);
+    let done = false;
+    const settled = Promise.allSettled(writers).then((results) => {
+      done = true;
+      return results;
+    });
+
+    let reads = 0;
+    while (!done) {
+      reader.listEvents('wal-task');
+      reads += 1;
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    const results = await settled;
+
+    for (const result of results) {
+      assert.equal(result.status, 'fulfilled', result.status === 'rejected' ? String(result.reason) : '');
+    }
+    assert.ok(reads > 0, 'the reader ran while the writers were active');
+    assert.equal(reader.listEvents('wal-task').length, perWriter * 2);
+    assert.equal(reader.journalMode().toLowerCase(), 'wal');
+    reader.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

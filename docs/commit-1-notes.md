@@ -59,16 +59,18 @@ npm run demo      # یک رلهٔ کامل روی آداپتورهای ساخت�
 
 | بند | وضعیت | توضیح |
 |---|---|---|
-| WAL و هم‌زمانی بدون `database is locked` | ⚠️ ناقص | WAL فعال و `busy_timeout = 5000` تنظیم شده، اما **تست هم‌زمانی** نوشته نشده |
+| WAL و هم‌زمانی بدون `database is locked` | ✅ | دو فرایند نویسنده و یک خواننده روی یک فایل WAL؛ تست `two processes write to the same WAL database…` |
 | Idempotency با `correlation_id` و هش محتوا | ✅ | تست `idempotency: the same (correlationId, contentHash, toId) is stored once` |
-| قطع ناگهانی و resume | ⚠️ ناقص | مسیر hopها پس از restart تست شده؛ **شبیه‌سازی قطع میانهٔ کار** کامل نیست |
+| قطع ناگهانی و resume | ✅ | تست `a crash in the middle of a send resumes without sending the message twice`: پس از ارسال و قبل از ثبت، دیتابیس بسته می‌شود؛ بار بعد پیام دوباره ارسال نمی‌شود |
 | گذارهای مجاز State Machine | ✅ | تست‌های `state-machine.test.ts` |
 | نبود داده خام مخاطب در لاگ/مدل | ⚠️ جزئی | `redact.ts` شماره و ایمیل را پاک می‌کند؛ اسکیمای اکسل در v0.1 وجود ندارد |
 | خطاهای استاندارد `AdapterDegraded`، `RateLimited`، `HumanInterventionRequired` | ❌ | هنوز در `contracts.ts` تعریف نشده‌اند → Commit 2 |
 | تفکیک قرارداد چت‌بات از مخاطبین | ✅ جزئی | قرارداد ContactAdapter وجود ندارد (v0.2) |
 | `capability_check` و نسخه‌بندی آداپتور | ✅ | `capabilityCheck()` + `adapterVersion` + `domVersion` در Audit |
 
-**باقی‌مانده برای اصلاح در همین Branch (پس از بازبینی ChatGPT):** تست هم‌زمانی WAL، تست قطع میانهٔ کار، و تعریف خطاهای استاندارد.
+**باقی‌مانده برای Commit 2 (طبق شرط ChatGPT):** تعریف خطاهای استاندارد `AdapterDegraded`، `RateLimited`، `HumanInterventionRequired`؛ تست مستقل `capabilityCheck()` برای هر آداپتور؛ `contractVersion` در کنار `adapterVersion`؛ و تست ترتیب Eventها با نام‌های یکسان (نام‌های فعلی: `MessageQueued → AdapterReady → MessageSent → ReplyReceived → RouteCompleted`).
+
+**نتیجه اجرای تست‌ها:** `npm test` → ۲۲ تست، ۲۲ سبز، ۰ شکست (Node v22.22.3).
 
 ## ۵. رفتارهای مهم که تست شده‌اند
 
