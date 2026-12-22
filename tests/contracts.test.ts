@@ -22,6 +22,7 @@ import {
 import { MockProvider } from '../src/core/mock/mock-provider.js';
 import { MockSiteAdapter } from '../src/core/mock/mock-site-adapter.js';
 import { Store } from '../src/core/store.js';
+import { createSiteTargets } from '../src/browser/site-set.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -60,6 +61,21 @@ test('the contract version is one shared constant and adapters report it', () =>
   assert.match(CONTRACT_VERSION, /^\d+\.\d+\.\d+$/);
   const gemini = new MockSiteAdapter({ id: 'gemini' });
   assert.equal(gemini.contractVersion, CONTRACT_VERSION);
+});
+
+test('SiteAdapter contract is 2.0.0 (Commit 16), and every in-repo adapter reports it', async () => {
+  // 2.0.0: operationalStatus() and recover() are required. A 1.x adapter is refused at capability.
+  assert.equal(CONTRACT_VERSION, '2.0.0');
+  assert.equal(new MockSiteAdapter({ id: 'mock' }).contractVersion, '2.0.0');
+  const targets = createSiteTargets({});
+  assert.equal(targets.length, 6, 'six sites');
+  for (const target of targets) {
+    assert.equal(target.adapter.contractVersion, CONTRACT_VERSION, `${target.adapter.id} reports ${CONTRACT_VERSION}`);
+  }
+});
+
+test('the provider contract is separate and stays at 1.0.0 (Commit 16 changes SiteAdapter only)', () => {
+  assert.equal(PROVIDER_CONTRACT_VERSION, '1.0.0');
 });
 
 test('contacts are a separate contract: a chat adapter is not a contact adapter', () => {

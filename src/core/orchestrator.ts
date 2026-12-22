@@ -365,7 +365,7 @@ export class Orchestrator implements WorkflowEngine {
 
     // Before the capability check: a recovery screen removes the composer, which
     // the capability check would report as a degraded page. Recover first, then check.
-    await this.checkOperational(adapter, 'write');
+    await this.checkOperational(adapter, 'write', existing?.id ?? null);
     const capability = await adapter.capabilityCheck();
     this.assertCapability(adapter, capability);
     this.emit(task, step.index, 'AdapterReady', {
@@ -481,7 +481,7 @@ export class Orchestrator implements WorkflowEngine {
     }
     // Before the approval is consumed and before the message is marked sent: a
     // blocked send leaves the draft and its approval exactly as they were.
-    await this.checkOperational(adapter, 'send');
+    await this.checkOperational(adapter, 'send', message.id);
     if (this.draftMode) {
       // Draft Mode: the text is in the editor. Sending needs an unused approval
       // of this exact message, consumed here, right before the click.
@@ -577,15 +577,28 @@ export class Orchestrator implements WorkflowEngine {
   }
 
   /**
-   * Operational gate (Commit 15 addendum). Runs before every write and every
-   * send, so the page is classified before anything is typed or clicked.
+   * Operational gate (Commit 15 addendum, rule changed in Commit 16). Runs before
+   * every write and every send, so the page is classified before anything is
+   * typed or clicked. It runs ahead of the approval question for a write, so a
+   * recovery there asks the manager nothing.
    *  - RATE_LIMITED: RateLimitedError, so the queue retries later.
    *  - NEEDS_LOGIN, DOM_CHANGED: HumanInterventionRequired (WAITING_FOR_USER).
-   *  - LIMIT_REACHED, NEEDS_NEW_CHAT: recover() once, then the status is checked again.
-   * A send is never made in the same hop as a recovery. Recovery may have started
-   * a new chat and emptied the composer, so the draft is kept and the manager resumes.
+   *  - LIMIT_REACHED, NEEDS_NEW_CHAT: recover() once, then the status is read again.
+   *
+   * Commit 16: a recovery always ends the hop with WAITING_FOR_USER. Once recover()
+   * has run and the page is READY, nothing is typed or clicked in this hop, and no
+   * approval is asked. The resume starts the gate again. The approval already
+   * given for this message (if any) is spent here, so the resume needs a new one.
+   * That covers Draft Mode too: the draft approval is asked again.
+   *
+   * `approvalOf` is the message whose approval to spend, or null when the message
+   * has no row yet (nothing to spend).
    */
-  private async checkOperational(adapter: SiteAdapter, phase: 'write' | 'send'): Promise<void> {
+  private async checkOperational(
+    adapter: SiteAdapter,
+    phase: 'write' | 'send',
+    approvalOf: string | null,
+  ): Promise<void> {
     const status = await adapter.operationalStatus();
     if (status === 'READY') {
       return;
@@ -608,12 +621,20 @@ export class Orchestrator implements WorkflowEngine {
     if (status !== 'LIMIT_REACHED' && status !== 'NEEDS_NEW_CHAT') {
       throw new HumanInterventionRequiredError(`${adapter.id}: unexpected status ${String(status)}`, adapter.id);
     }
+
+    let failure: string | null = null;
     try {
       await adapter.recover();
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    if (approvalOf !== null) {
+      // Spent even when recovery failed: the approval was given for the page as it was.
+      this.store.spendSendApproval(approvalOf, this.now().toISOString());
+    }
+    if (failure !== null) {
       throw new HumanInterventionRequiredError(
-        `${adapter.id}: recovery from ${status} failed (${message}); continue the chat yourself, then resume`,
+        `${adapter.id}: recovery from ${status} failed (${failure}); continue the chat yourself, then resume`,
         adapter.id,
       );
     }
@@ -624,12 +645,16 @@ export class Orchestrator implements WorkflowEngine {
         adapter.id,
       );
     }
-    if (phase === 'send') {
-      throw new HumanInterventionRequiredError(
-        `${adapter.id}: recovered before the send; the draft is kept. Resume to write and send it again`,
-        adapter.id,
-      );
-    }
+    // Recovered. This hop stops here, whatever the phase: nothing is typed or clicked,
+    // and no approval is asked. A new approval is needed on the resume.
+    const nothing =
+      phase === 'send'
+        ? 'The draft is kept and nothing was clicked.'
+        : 'Nothing was typed.';
+    throw new HumanInterventionRequiredError(
+      `${adapter.id}: recovered from ${status}. ${nothing} Resume to continue; a new approval is required.`,
+      adapter.id,
+    );
   }
 
   /** Runs an operation and, if it fails, lets the adapter put the page back in order. */
