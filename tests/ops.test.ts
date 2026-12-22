@@ -19,7 +19,7 @@ function collector(): { io: OpsIo; out: string[]; err: string[] } {
 }
 
 test('ops knows exactly the adapters this build can run', () => {
-  assert.deepEqual([...KNOWN_ADAPTER_IDS], ['chatgpt', 'gemini', 'arena']);
+  assert.deepEqual([...KNOWN_ADAPTER_IDS], ['chatgpt', 'gemini', 'arena', 'telegram-web', 'rubika-web', 'eitaa-web']);
 });
 
 test('ops: resume refuses a route with an adapter this build does not know, and leaves the task parked', async () => {
