@@ -8,14 +8,14 @@
 
 ## وضعیت
 
-`v0.1` در حال ساخت است. Commit 1 (قراردادها، State Machine، آداپتور ساختگی و Audit Trail) آماده و تست‌شده است.
+`v0.1` در حال ساخت است. Commit 1 (قراردادها، State Machine، آداپتور ساختگی و Audit Trail) در `main` است. Commit 2 (قراردادها کامل، خطاهای استاندارد، نسخه‌بندی قرارداد و تست capabilityCheck) در این branch است و تست‌شده است.
 هیچ مرورگر یا حساب واقعی در این مرحله لمس نمی‌شود — همه‌چیز روی Mock اجرا می‌شود.
 
 ## ساختار
 
 ```
-src/core/     هسته: قراردادها، ماشین حالت، ذخیره‌سازی، Audit Trail، Orchestrator
-src/core/mock/  آداپتور و مرورگر ساختگی (جایگزین Chrome تا Commit 3)
+src/core/     هسته: قراردادها، خطاهای استاندارد، ماشین حالت، ذخیره‌سازی، Audit Trail، Orchestrator
+src/core/mock/  آداپتور، مرورگر و Provider ساختگی (جایگزین Chrome تا Commit 3)
 src/cli.ts    دموی خط فرمان
 tests/        تست‌ها با node:test
 docs/         سند مشخصات و یادداشت هر Commit

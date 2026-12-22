@@ -316,3 +316,5 @@ Commit 1 **بدون تست زندهٔ DOM** قابل ادغام است (اصل M
 | 2026-12-22 | ترتیب Commitها به «قرارداد و State Machine → Mock → Playwright → اولین آداپتور واقعی → E2E» تغییر کرد و اصل Mock-First تصویب شد | تیم (ChatGPT، Gemini، Arena) |
 | 2026-12-22 | ۸ پیش‌شرط ChatGPT (مستقل بودن Core از Playwright، رویدادمحوری، idempotency، قرارداد مشترک، جداسازی Locator، Audit از روز اول، نبود Secret، Mock قبل از تست واقعی) در بخش ۸.۱ ثبت شد | تیم |
 | 2026-12-22 | چک‌لیست تست و معیار پذیرش Gemini (الف-۱ تا الف-۵) به‌عنوان پیوست الف ثبت شد؛ ترتیب Commitهای بخش ۸ بدون تغییر ماند | مدیر پروژه، Gemini، Arena |
+| 2026-12-22 | Commit 2 با دستور مدیر به «قراردادهای کامل + خطاهای استاندارد + نسخه‌بندی + تست capabilityCheck» تعریف شد؛ Router/Queue/Notification در Commit بعدی یا Commit 5 باقی ماند | مدیر پروژه |
+| 2026-12-22 | نام‌های Event یکی شد: نام‌های بخش ۸.۱ مبنا است؛ `AdapterStarted` = `AdapterReady`، `Completed` = `TaskCompleted` | تیم (پیشنهاد Arena؛ تأیید ChatGPT لازم است) |

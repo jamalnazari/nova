@@ -1,4 +1,9 @@
-import type { AdapterContext, Capability, SiteAdapter } from '../contracts.js';
+import { CONTRACT_VERSION, type AdapterContext, type Capability, type SiteAdapter } from '../contracts.js';
+import {
+  AdapterDegradedError,
+  HumanInterventionRequiredError,
+  RateLimitedError,
+} from '../errors.js';
 
 /**
  * Mock site adapter.
@@ -19,8 +24,18 @@ export interface MockAdapterOptions {
   ready?: boolean;
   /** When true the adapter never answers - used to test a dropped connection. */
   noReply?: boolean;
-  /** Injects a transient failure into one method. */
-  failOn?: { method: 'write' | 'send' | 'readLastReply'; times?: number; message?: string };
+  /** Contract version this mock claims to implement (tests use other values to check the gate). */
+  contractVersion?: string;
+  /**
+   * Injects a failure into one method. `kind` picks the standard error:
+   * transient (plain Error, retried), degraded, rateLimited, humanIntervention.
+   */
+  failOn?: {
+    method: 'write' | 'send' | 'readLastReply';
+    times?: number;
+    message?: string;
+    kind?: 'transient' | 'degraded' | 'rateLimited' | 'humanIntervention';
+  };
 }
 
 export interface AdapterCall {
@@ -31,6 +46,7 @@ export interface AdapterCall {
 export class MockSiteAdapter implements SiteAdapter {
   readonly id: string;
   readonly version: string;
+  readonly contractVersion: string;
   readonly calls: AdapterCall[] = [];
   readonly drafts: string[] = [];
 
@@ -46,6 +62,7 @@ export class MockSiteAdapter implements SiteAdapter {
   constructor(options: MockAdapterOptions) {
     this.id = options.id;
     this.version = options.version ?? '0.1.0';
+    this.contractVersion = options.contractVersion ?? CONTRACT_VERSION;
     this.domVersion = options.domVersion ?? 'mock-dom-1';
     this.replies = options.replies ?? [];
     this.fallbackReply = options.fallbackReply ?? 'ack';
@@ -65,6 +82,7 @@ export class MockSiteAdapter implements SiteAdapter {
     return {
       adapterId: this.id,
       adapterVersion: this.version,
+      contractVersion: this.contractVersion,
       domVersion: this.domVersion,
       features: {
         ready: this.ready,
@@ -123,8 +141,16 @@ export class MockSiteAdapter implements SiteAdapter {
       return;
     }
     this.remainingFailures -= 1;
-    throw new Error(
-      this.failOn.message ?? `Transient failure in ${method} on '${this.id}'`,
-    );
+    const message = this.failOn.message ?? `Failure in ${method} on '${this.id}'`;
+    switch (this.failOn.kind ?? 'transient') {
+      case 'degraded':
+        throw new AdapterDegradedError(message, this.id, this.domVersion);
+      case 'rateLimited':
+        throw new RateLimitedError(message, this.id, 0);
+      case 'humanIntervention':
+        throw new HumanInterventionRequiredError(message, this.id);
+      default:
+        throw new Error(message);
+    }
   }
 }
