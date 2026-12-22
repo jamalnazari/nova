@@ -197,8 +197,9 @@ CREATE TABLE IF NOT EXISTS resend_approvals (
 -- The messenger adapter asks for one request per send attempt. The manager
 -- approves or rejects it in the dashboard or the CLI. An approved request is
 -- consumed once by the process that sends. Statuses: pending, approved,
--- rejected, consumed, expired. Message text (preview) is kept only for the
--- approver to read; events and audit rows never carry it.
+-- rejected, consumed, expired. Message text (preview) is kept only while the
+-- request is pending, so the approver can read it; it is cleared on every other
+-- status. Events and audit rows never carry it.
 CREATE TABLE IF NOT EXISTS send_requests (
   id             TEXT PRIMARY KEY,
   message_id     TEXT NOT NULL REFERENCES messages (id),
@@ -229,6 +230,9 @@ export class Store {
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec(SCHEMA);
+    // Item 48: the draft text is kept only while a request is pending. Rows decided before
+    // that rule are cleared once here (idempotent).
+    this.db.exec("UPDATE send_requests SET preview = '' WHERE status <> 'pending' AND preview <> ''");
     this.migrate();
     this.db.exec(ATTEMPT_INDEX);
   }
@@ -844,7 +848,7 @@ export class Store {
   decideSendRequest(id: string, status: 'approved' | 'rejected', by: string, now: string): boolean {
     const result = this.db
       .prepare(
-        "UPDATE send_requests SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending' AND expires_at > ?",
+        "UPDATE send_requests SET status = ?, decided_at = ?, decided_by = ?, preview = '' WHERE id = ? AND status = 'pending' AND expires_at > ?",
       )
       .run(status, now, by, id, now);
     return Number(result.changes) > 0;
@@ -854,7 +858,7 @@ export class Store {
   cancelSendRequest(id: string, by: string, now: string): boolean {
     const result = this.db
       .prepare(
-        "UPDATE send_requests SET status = 'rejected', decided_at = ?, decided_by = ? WHERE id = ? AND status IN ('pending', 'approved')",
+        "UPDATE send_requests SET status = 'rejected', decided_at = ?, decided_by = ?, preview = '' WHERE id = ? AND status IN ('pending', 'approved')",
       )
       .run(now, by, id);
     return Number(result.changes) > 0;
@@ -873,7 +877,7 @@ export class Store {
   /** pending or approved -> expired, only when the time ran out. */
   expireSendRequest(id: string, now: string): boolean {
     const result = this.db
-      .prepare("UPDATE send_requests SET status = 'expired' WHERE id = ? AND status IN ('pending', 'approved') AND expires_at <= ?")
+      .prepare("UPDATE send_requests SET status = 'expired', preview = '' WHERE id = ? AND status IN ('pending', 'approved') AND expires_at <= ?")
       .run(id, now);
     return Number(result.changes) > 0;
   }
