@@ -38,6 +38,11 @@ interface SiteDefinition {
 export interface LiveSiteOptions {
   /** The human approval of each messenger send. Chat sites never use it. */
   sendApproval: SendApprovalPort;
+  /**
+   * Arena may start a new chat during recovery (Commit 16). Only the Arena adapter
+   * receives it; every other site ignores it. Off unless the manager types --allow-new-chat.
+   */
+  allowNewChat?: boolean;
   /** Waits of the DOM steps. Production leaves this out; tests shorten it. */
   timeouts?: Partial<DomChatTimeouts>;
 }
@@ -58,7 +63,12 @@ function messengerOptions(targetLabel: string | null, live: LiveSiteOptions | un
 const SITES: readonly SiteDefinition[] = [
   { id: 'chatgpt', hosts: CHATGPT_HOSTS, builtIn: CHATGPT_LOCATORS, make: (_label, live) => new ChatGptAdapter(liveOptions(live)) },
   { id: 'gemini', hosts: GEMINI_HOSTS, builtIn: GEMINI_LOCATORS, make: (_label, live) => new GeminiAdapter(liveOptions(live)) },
-  { id: 'arena', hosts: ARENA_HOSTS, builtIn: ARENA_LOCATORS, make: (_label, live) => new ArenaAdapter(liveOptions(live)) },
+  {
+    id: 'arena',
+    hosts: ARENA_HOSTS,
+    builtIn: ARENA_LOCATORS,
+    make: (_label, live) => new ArenaAdapter({ ...liveOptions(live), allowNewChat: live?.allowNewChat === true }),
+  },
   {
     id: 'telegram-web',
     hosts: TELEGRAM_WEB_HOSTS,

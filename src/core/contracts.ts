@@ -170,11 +170,16 @@ export interface CapabilityCheck {
 }
 
 /**
- * Version of the shared SiteAdapter / Provider / ContactAdapter contracts.
- * An adapter built against another contract version is refused before any
- * message is written (Commit 2, ChatGPT condition: versioning).
+ * Version of the shared SiteAdapter contract. An adapter built against another
+ * contract version is refused before any message is written (Commit 2, ChatGPT
+ * condition: versioning).
+ *
+ * 2.0.0 (Commit 16): breaking. `operationalStatus()` and `recover()` are required
+ * members of SiteAdapter (Commit 15 addendum). Every in-repo adapter, the mock and
+ * the browser controller read this constant, so they move together.
+ * PROVIDER_CONTRACT_VERSION is separate and unchanged.
  */
-export const CONTRACT_VERSION = '1.0.0';
+export const CONTRACT_VERSION = '2.0.0';
 
 /**
  * What the capability check saw, as names only (never page text). Lets the

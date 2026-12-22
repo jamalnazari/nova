@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { join, resolve } from 'node:path';
 
 import { LiveCheckUsageError } from '../src/browser/live-check-lib.js';
-import { CONFIRM_LIVE_FLAG, parseRunnerArgs } from '../src/runner/runner-args.js';
+import { ALLOW_NEW_CHAT_FLAG, CONFIRM_LIVE_FLAG, RUNNER_USAGE, parseRunnerArgs, runnerLiveOptions } from '../src/runner/runner-args.js';
 
 /**
  * The live switch (Commit 15). The runner must not start by default: the manager
@@ -76,4 +76,37 @@ test('a remote CDP endpoint is refused with exit 2, before any database file is 
   assert.equal(result.status, 2);
   assert.match(result.stderr, /NOVA_CDP_URL refused/);
   assert.equal(existsSync(dbPath), false, 'no database is opened for a refused endpoint');
+});
+
+test('--allow-new-chat is off by default: the runner never starts a New chat unless the manager types it', () => {
+  const args = parseRunnerArgs([CONFIRM_LIVE_FLAG], ENV);
+  assert.equal(args.allowNewChat, false);
+  assert.deepEqual(parseRunnerArgs([CONFIRM_LIVE_FLAG, '--registry', 'a.json'], ENV).allowNewChat, false);
+});
+
+test('--allow-new-chat is set only by its flag, and it is accepted alongside --confirm-live', () => {
+  assert.equal(ALLOW_NEW_CHAT_FLAG, '--allow-new-chat');
+  const args = parseRunnerArgs([CONFIRM_LIVE_FLAG, ALLOW_NEW_CHAT_FLAG], ENV);
+  assert.equal(args.allowNewChat, true);
+  assert.equal(args.confirmLive, true);
+  assert.deepEqual(args.registries, []);
+  assert.equal(parseRunnerArgs([ALLOW_NEW_CHAT_FLAG, CONFIRM_LIVE_FLAG], ENV).allowNewChat, true, 'the order does not matter');
+});
+
+test('--allow-new-chat never replaces --confirm-live: alone it refuses to start', () => {
+  assert.throws(() => parseRunnerArgs([ALLOW_NEW_CHAT_FLAG], ENV), /does not start without --confirm-live/);
+  assert.throws(() => parseRunnerArgs([ALLOW_NEW_CHAT_FLAG], {}), /does not start without --confirm-live/);
+});
+
+test('--allow-new-chat is listed in the usage text', () => {
+  assert.match(RUNNER_USAGE, /\[--allow-new-chat\]/);
+  assert.throws(() => parseRunnerArgs([CONFIRM_LIVE_FLAG, '--allow-new-chat-now'], ENV), /unknown argument: --allow-new-chat-now/);
+});
+
+test('the flag reaches the live sites through runnerLiveOptions: on only when typed, and the approval port is kept', () => {
+  const port = { request: () => null } as unknown as Parameters<typeof runnerLiveOptions>[1];
+  assert.equal(runnerLiveOptions(parseRunnerArgs([CONFIRM_LIVE_FLAG], ENV), port).allowNewChat, false);
+  const on = runnerLiveOptions(parseRunnerArgs([CONFIRM_LIVE_FLAG, ALLOW_NEW_CHAT_FLAG], ENV), port);
+  assert.equal(on.allowNewChat, true);
+  assert.equal(on.sendApproval, port);
 });

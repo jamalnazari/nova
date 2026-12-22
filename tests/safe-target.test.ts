@@ -191,7 +191,7 @@ test('chat sites need no target: the ChatGPT adapter writes without a label, as 
   assert.equal(capability.checks.some((check) => check.name === 'safe-target'), false);
   await adapter.write('hello');
   assert.equal(browser.editorText('chatgpt'), 'hello');
-  assert.equal(CONTRACT_VERSION, '1.0.0');
+  assert.equal(CONTRACT_VERSION, '2.0.0');
 });
 
 test('an invalid label is refused when the adapter is built, so a bad setting never reaches a page', () => {

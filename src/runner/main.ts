@@ -8,14 +8,14 @@ import { SessionGuardError } from '../core/errors.js';
 import { ConsoleNoticeSink } from '../core/notifier.js';
 import { Store } from '../core/store.js';
 import { NovaRunner } from './nova-runner.js';
-import { parseRunnerArgs } from './runner-args.js';
+import { parseRunnerArgs, runnerLiveOptions } from './runner-args.js';
 
 /**
  * The live runner process (Commit 15). Start it only on the manager's machine,
  * with the manager's explicit go-ahead:
  *
  *   NOVA_CDP_URL=http://127.0.0.1:9222 npm run runner -- --confirm-live \
- *     --registry data/calibration/<site>-<version>-<fp>.json ...
+ *     [--allow-new-chat] --registry data/calibration/<site>-<version>-<fp>.json ...
  *
  * What it does: it connects to your Chrome over the local debugging port and
  * runs the queue. It types drafts into the open chats. It sends nothing unless the
@@ -78,7 +78,7 @@ async function main(): Promise<void> {
 
   const store = new Store(args.dbPath);
   const sendApproval = new StoreSendApprovalPort(store);
-  const sites = createLiveSites(process.env, { sendApproval }, snapshots);
+  const sites = createLiveSites(process.env, runnerLiveOptions(args, sendApproval), snapshots);
 
   try {
     await browser.connect();
@@ -93,6 +93,11 @@ async function main(): Promise<void> {
     console.log(describeSite(status));
   }
   console.log('Draft Mode is on: text is typed, and nothing is sent until you approve it.');
+  console.log(
+    args.allowNewChat
+      ? 'New chat: ON for Arena (--allow-new-chat). Arena may start a new chat during recovery; the task then waits for you.'
+      : 'New chat: OFF (default). Arena never starts a new chat; recovery that needs one waits for you.',
+  );
 
   const runner = new NovaRunner({
     store,

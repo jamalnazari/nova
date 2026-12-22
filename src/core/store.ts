@@ -783,6 +783,22 @@ export class Store {
     return Number(result.changes) > 0;
   }
 
+  /**
+   * Spends the send approval of a message whose hop a recovery stopped (Commit 16).
+   * The approval is marked used, so the resume needs a new one. Creates the row if
+   * there was none, so a non-Draft message is also asked again on resume. Nothing
+   * was sent when this runs, so no send is recorded.
+   */
+  spendSendApproval(messageId: string, now: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO send_approvals (message_id, approved_at, approved_by, used_at)
+         VALUES (?, NULL, NULL, ?)
+         ON CONFLICT (message_id) DO UPDATE SET used_at = excluded.used_at`,
+      )
+      .run(messageId, now);
+  }
+
   sendApprovalFor(messageId: string): { approvedAt: string | null; approvedBy: string | null; usedAt: string | null } | null {
     const row = this.db
       .prepare('SELECT approved_at, approved_by, used_at FROM send_approvals WHERE message_id = ?')

@@ -70,11 +70,20 @@ interface Rig {
   cleanup: () => void;
 }
 
-function rig(options: { env: Record<string, string>; registries: LocatorRegistry[]; browser: FakeSitesBrowser }): Rig {
+function rig(options: {
+  env: Record<string, string>;
+  registries: LocatorRegistry[];
+  browser: FakeSitesBrowser;
+  allowNewChat?: boolean;
+}): Rig {
   const dir = scratch();
   const store = new Store(join(dir, 'nova.db'));
   const port = new StoreSendApprovalPort(store, { ttlMs: 5_000, pollMs: 5 });
-  const sites = createLiveSites(options.env, { sendApproval: port, timeouts: FAST }, options.registries);
+  const sites = createLiveSites(
+    options.env,
+    { sendApproval: port, timeouts: FAST, allowNewChat: options.allowNewChat === true },
+    options.registries,
+  );
   const runner = new NovaRunner({
     store,
     browser: options.browser,
@@ -265,4 +274,67 @@ test('live: the sites are the six known adapters, in order, and the built-in reg
       ['eitaa-web', false],
     ],
   );
+});
+
+test('live (Arena fixture): with --allow-new-chat, a New chat stops the run; resume drafts; approve sends once', async () => {
+  // Commit 16: the recovery is part of the run, so the manager sees each step.
+  const browser = new FakeSitesBrowser({ arena: { replies: ['Got it.'] } });
+  const r = rig({ env: ALL_LABELS, registries: await calibratedRegistries(browser), browser, allowNewChat: true });
+  try {
+    // 1. The Arena chat is on a reconnect screen with no composer. The gate starts a New chat, then stops.
+    browser.showRecovery('arena', 'reconnect', { newChat: true });
+    browser.mutate('arena', (doc) => {
+      for (const button of Array.from(doc.querySelectorAll('button'))) {
+        if (button.textContent === 'Reconnect') {
+          button.remove();
+        }
+      }
+    });
+    const task = await r.runner.router.submit([{ toAdapterId: 'arena', body: 'Summarise this.' }], { correlationId: 'live-arena' });
+    await drainSteps(r.runner);
+    assert.equal(browser.recoveryClicks('arena').newChat, 1, 'New chat was started, once');
+    assert.equal(r.runner.router.taskStatus(task.id).state, 'WAITING_FOR_USER');
+    assert.equal(browser.accepted('arena'), 0, 'nothing sent in the stopped run');
+    assert.equal(browser.editorText('arena'), '', 'nothing typed in the stopped run');
+
+    // 2. Resume: the text is typed as a draft, and nothing is sent.
+    r.runner.router.resume(task.id, 'manager');
+    await drainSteps(r.runner);
+    assert.equal(browser.editorText('arena'), 'Summarise this.', 'the draft is in the editor');
+    assert.equal(browser.accepted('arena'), 0, 'a draft is never sent by itself');
+    const draft = r.runner.router.taskStatus(task.id).messages[0];
+    assert.equal(draft?.status, 'draft');
+
+    // 3. The manager approves the draft; the resume sends it once.
+    r.runner.router.approveSend(draft?.messageId ?? '', 'manager');
+    r.runner.router.resume(task.id, 'manager');
+    await drainSteps(r.runner);
+    assert.equal(r.runner.router.taskStatus(task.id).state, 'COMPLETED');
+    assert.equal(browser.accepted('arena'), 1, 'sent once, after approval');
+    assert.deepEqual(browser.transcript('arena'), ['Summarise this.']);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('live (Arena fixture): without --allow-new-chat, the same reconnect screen stops for the manager and no New chat is started', async () => {
+  const browser = new FakeSitesBrowser({ arena: { replies: ['Got it.'] } });
+  const r = rig({ env: ALL_LABELS, registries: await calibratedRegistries(browser), browser });
+  try {
+    browser.showRecovery('arena', 'reconnect', { newChat: true });
+    browser.mutate('arena', (doc) => {
+      for (const button of Array.from(doc.querySelectorAll('button'))) {
+        if (button.textContent === 'Reconnect') {
+          button.remove();
+        }
+      }
+    });
+    const task = await r.runner.router.submit([{ toAdapterId: 'arena', body: 'Summarise this.' }], { correlationId: 'live-arena-off' });
+    await drainSteps(r.runner);
+    assert.equal(browser.recoveryClicks('arena').newChat, 0, 'New chat is never started by default');
+    assert.equal(r.runner.router.taskStatus(task.id).state, 'WAITING_FOR_USER');
+    assert.equal(browser.accepted('arena'), 0);
+  } finally {
+    r.cleanup();
+  }
 });
