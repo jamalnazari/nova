@@ -16,21 +16,26 @@ import {
 } from '../../core/errors.js';
 
 /**
- * Shared base for chat-website adapters (Commit 6).
+ * Shared base for chat-website adapters (Commit 4, extended in 6 and 7).
  *
- * The three site adapters (ChatGPT, Gemini, Arena) follow the same contract:
- * find the tab, type into the editor, click send once, read the reply to that
- * exact message. What differs between sites is data (selectors and hosts) and
- * two explicit options. Nothing site-specific is hard-coded here.
+ * The site adapters (ChatGPT, Gemini, Arena) follow one contract: find the tab,
+ * type into the editor, click send once, read the reply to that exact message.
+ * What differs between sites is data (selectors, hosts) and a few explicit
+ * options. Nothing site-specific is hard-coded here.
  *
- * Safety rules (unchanged from Commit 4):
- *  - write() only types into an empty editor; it never overwrites a draft.
+ * Safety rules:
+ *  - write() only types into an empty editor (or the same draft); it never
+ *    overwrites a draft the manager may have typed.
  *  - send() only follows write(). A send that fails in the middle is verified
  *    before any second click, so the same message is never sent twice.
  *  - readLastReply() answers only the reply that follows the exact message
- *    that was sent (compared by hash), so an older answer is never returned.
+ *    that was sent (full text match), so an older answer is never returned.
  *  - recover() waits for the page, closes a blocking panel or wakes a stuck
  *    send button. It never clicks Send.
+ *  - observe() is read-only: one page probe, no typing, no clicks, no focus.
+ *  - capabilityCheck() compares the DOM fingerprint with the calibrated one.
+ *    A different fingerprint is a DOM change, and the orchestrator stops the
+ *    run before any action (AdapterDegraded).
  *
  * Message text never goes into a page script; it is typed through the browser.
  */
@@ -53,6 +58,9 @@ export const DEFAULT_DOM_CHAT_TIMEOUTS: DomChatTimeouts = {
   pollMs: 250,
 };
 
+/** How long a confirmed tab is trusted before the tab list is asked again. */
+export const DEFAULT_TAB_CHECK_MS = 1_500;
+
 export interface DomChatConfig {
   id: string;
   version: string;
@@ -66,12 +74,12 @@ export interface DomChatConfig {
   openHint: string;
   /**
    * The site shows a panel after a task that waits for a click (a continue
-   * button, named in the site adapter). That panel is expected, not a failure: write() reports it
-   * as transient, so the orchestrator calls recover(), which closes it, and
-   * retries. Sites without such a panel keep this off (a panel is degradation).
+   * button, named in the site adapter). That panel is expected, not a failure:
+   * write() reports it as transient, so the orchestrator calls recover(), which
+   * closes it, and retries. Sites without such a panel keep this off.
    */
   transientPanel?: boolean;
-  /** When set, recover() clicks the panel button whose text equals this value. */
+  /** When set, recover() clicks the panel button whose text contains this value. */
   dismissButtonText?: string;
 }
 
@@ -79,9 +87,43 @@ export interface DomChatAdapterOptions {
   locators?: LocatorRegistry;
   timeouts?: Partial<DomChatTimeouts>;
   sleep?: (ms: number) => Promise<void>;
+  /** How long a confirmed tab is trusted (default 1.5 s). */
+  tabCheckMs?: number;
+  /**
+   * Live use: refuse to act unless the DOM fingerprint is calibrated and matches.
+   * Tests leave it off, so an uncalibrated registry still works on fixtures.
+   */
+  requireFingerprint?: boolean;
+}
+
+/** Read-only snapshot of a site tab (schema nova.observe/1). Counts and flags only. */
+export interface SiteObservation {
+  schema: 'nova.observe/1';
+  adapter: { id: string; version: string; registryVersion: string | null; domVersion: string };
+  tab: { found: boolean; host: string | null };
+  page: {
+    editor: boolean;
+    sendButton: boolean;
+    sendEnabled: boolean;
+    panelOpen: boolean;
+    generating: boolean;
+    userTurns: number;
+    assistantTurns: number;
+  } | null;
+  fingerprint: { value: string | null; calibrated: boolean; matches: boolean | null };
+  missingRequired: string[];
+  readOnly: true;
 }
 
 type SendState = 'idle' | 'drafted' | 'clicking' | 'sent';
+
+/** Structure of an element as the fingerprint sees it: tag names and stable attribute names. */
+interface ElementShape {
+  tag: string;
+  path: string[];
+  attrs: string[];
+  editable: boolean;
+}
 
 interface Probe {
   editor: boolean;
@@ -94,14 +136,13 @@ interface Probe {
   presence: Record<string, boolean>;
   userTurns: number;
   assistantTurns: number;
+  shape: { editor: ElementShape | null; send: ElementShape | null };
 }
 
 interface Turn {
   role: string;
   text: string;
 }
-
-const PREFIX_CHARS = 200;
 
 export class DomChatAdapter implements SiteAdapter {
   readonly id: string;
@@ -110,6 +151,8 @@ export class DomChatAdapter implements SiteAdapter {
 
   private browser: BrowserController | null = null;
   private tabId: string | null = null;
+  private currentUrl: string | null = null;
+  private tabConfirmedAt = 0;
   private state: SendState = 'idle';
   private draftText = '';
   private matchesBeforeClick = 0;
@@ -117,8 +160,12 @@ export class DomChatAdapter implements SiteAdapter {
   private locators: Record<string, string>;
   private required: readonly string[];
   private domVersion: string;
+  private registryVersion: string | null;
+  private fingerprint: string | null;
   private readonly timeouts: DomChatTimeouts;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly tabCheckMs: number;
+  private readonly requireFingerprint: boolean;
   private readonly label: string;
   private readonly hosts: readonly string[];
   private readonly openHint: string;
@@ -138,8 +185,12 @@ export class DomChatAdapter implements SiteAdapter {
     this.locators = registry.locators;
     this.required = registry.required ?? [];
     this.domVersion = registry.domVersion;
+    this.registryVersion = registry.registryVersion ?? null;
+    this.fingerprint = registry.fingerprint ?? null;
     this.timeouts = { ...DEFAULT_DOM_CHAT_TIMEOUTS, ...options.timeouts };
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.tabCheckMs = options.tabCheckMs ?? DEFAULT_TAB_CHECK_MS;
+    this.requireFingerprint = options.requireFingerprint ?? false;
   }
 
   async connect(ctx: AdapterContext): Promise<void> {
@@ -150,6 +201,8 @@ export class DomChatAdapter implements SiteAdapter {
       this.locators = ctx.locators.locators;
       this.required = ctx.locators.required ?? this.required;
       this.domVersion = ctx.locators.domVersion;
+      this.registryVersion = ctx.locators.registryVersion ?? this.registryVersion;
+      this.fingerprint = ctx.locators.fingerprint ?? this.fingerprint;
     }
     await this.findTab();
   }
@@ -183,13 +236,30 @@ export class DomChatAdapter implements SiteAdapter {
     // failure: it is reported as a feature, and recover() closes it before the
     // next write. Any other panel makes the page not ready.
     const panelIsFailure = blocking && !this.transientPanel;
+
+    // DOM fingerprint: a changed page is a degraded page, checked before any action.
+    const current = probe ? this.fingerprintOf(probe) : null;
+    const calibrated = this.fingerprint !== null;
+    let fingerprintOk: boolean;
+    let fingerprintDetail: string | undefined;
+    if (!calibrated) {
+      fingerprintOk = !this.requireFingerprint;
+      fingerprintDetail = 'not calibrated yet (run ops live-check on the manager laptop)';
+    } else if (current === null) {
+      fingerprintOk = false;
+      fingerprintDetail = 'no page to compare';
+    } else {
+      fingerprintOk = current === this.fingerprint;
+      fingerprintDetail = fingerprintOk ? undefined : 'the page no longer matches the calibrated fingerprint';
+    }
+
     return {
       adapterId: this.id,
       adapterVersion: this.version,
       contractVersion: this.contractVersion,
       domVersion: this.domVersion,
       features: {
-        ready: tabOpen && missing.length === 0 && !panelIsFailure,
+        ready: tabOpen && missing.length === 0 && !panelIsFailure && fingerprintOk,
         editor,
         sendButton: probe?.sendFound ?? false,
         panelOpen: blocking,
@@ -207,13 +277,66 @@ export class DomChatAdapter implements SiteAdapter {
           ok: tabOpen && !panelIsFailure,
           detail: blocking && this.transientPanel ? 'expected panel open; closed before the next write' : undefined,
         },
+        { name: 'dom-fingerprint', ok: fingerprintOk, detail: fingerprintDetail },
       ],
       metadata: {
         locatorsVersion: this.domVersion,
+        registryVersion: this.registryVersion,
+        fingerprint: current,
+        fingerprintCalibrated: calibrated,
         requiredLocators: [...this.required],
         missingLocators: tabOpen ? missing : [...this.required],
         foundLocators: found,
       },
+    };
+  }
+
+  /**
+   * Read-only observation for the manager's live check (schema nova.observe/1).
+   * One page probe. Nothing is typed, clicked, focused or changed on the page.
+   * Returns flags, counts and fingerprints only, never message text.
+   */
+  async observe(): Promise<SiteObservation> {
+    let tabFound = false;
+    let host: string | null = null;
+    try {
+      await this.ensureTab();
+      tabFound = true;
+      host = this.hostOfCurrentTab();
+    } catch {
+      // No tab: reported in the observation.
+    }
+    const probe = tabFound ? await this.probe().catch(() => null) : null;
+    const value = probe ? this.fingerprintOf(probe) : null;
+    const calibrated = this.fingerprint !== null;
+    const found = probe ? Object.keys(probe.presence).filter((name) => probe.presence[name]) : [];
+    return {
+      schema: 'nova.observe/1',
+      adapter: {
+        id: this.id,
+        version: this.version,
+        registryVersion: this.registryVersion,
+        domVersion: this.domVersion,
+      },
+      tab: { found: tabFound, host },
+      page: probe
+        ? {
+            editor: probe.editor,
+            sendButton: probe.sendFound,
+            sendEnabled: probe.sendEnabled,
+            panelOpen: probe.blocking,
+            generating: probe.generating,
+            userTurns: probe.userTurns,
+            assistantTurns: probe.assistantTurns,
+          }
+        : null,
+      fingerprint: {
+        value,
+        calibrated,
+        matches: calibrated && value !== null ? value === this.fingerprint : null,
+      },
+      missingRequired: this.required.filter((name) => !found.includes(name)),
+      readOnly: true,
     };
   }
 
@@ -260,8 +383,8 @@ export class DomChatAdapter implements SiteAdapter {
     await this.requireBrowser().insertText(this.requireTab(), text);
 
     const readBack = await this.evalPage<string | null>(this.readEditorScript());
-    if (!readBack || !normalize(readBack).includes(normalize(text).slice(0, PREFIX_CHARS))) {
-      throw new AdapterDegradedError(`The text did not reach the ${this.label} editor`, this.id, this.domVersion);
+    if (!containsText(readBack, text)) {
+      throw new AdapterDegradedError(`The text did not reach the ${this.label} editor intact`, this.id, this.domVersion);
     }
     this.draftText = text;
     this.state = 'drafted';
@@ -284,7 +407,7 @@ export class DomChatAdapter implements SiteAdapter {
 
     await this.ensureTab();
     const draftStillThere = await this.evalPage<string | null>(this.readEditorScript());
-    if (!draftStillThere || !normalize(draftStillThere).includes(normalize(this.draftText).slice(0, PREFIX_CHARS))) {
+    if (!containsText(draftStillThere, this.draftText)) {
       throw new AdapterDegradedError(`The draft is no longer in the ${this.label} editor`, this.id, this.domVersion);
     }
 
@@ -326,26 +449,43 @@ export class DomChatAdapter implements SiteAdapter {
       return null; // without the sent message there is no safe way to choose the reply
     }
     await this.ensureTab();
-    const key = prefixHash(opts.sentText);
+    const key = normalize(opts.sentText);
     const reply = await this.waitUntil(async () => {
       const conversation = await this.readConversation();
       if (conversation.generating) {
         return null;
       }
+      // Only user and assistant turns take part; the rest of the page does not.
+      const turns = conversation.turns.filter((turn) => turn.role === 'user' || turn.role === 'assistant');
       let index = -1;
-      conversation.turns.forEach((turn, position) => {
-        if (turn.role === 'user' && prefixHash(turn.text) === key) {
+      turns.forEach((turn, position) => {
+        if (turn.role === 'user' && normalize(turn.text).includes(key)) {
           index = position; // the newest matching message wins
         }
       });
       if (index < 0) {
         return null;
       }
-      const answer = conversation.turns.slice(index + 1).find((turn) => turn.role === 'assistant');
-      const text = answer?.text.trim() ?? '';
+      // The reply is the turn right after the message, and every earlier message
+      // must already have its answer. If either fails, the pairing is unclear
+      // (another message is in flight, or an earlier one was never answered), so
+      // nothing is returned: the read times out and the manager decides.
+      const next = turns[index + 1];
+      if (next?.role !== 'assistant') {
+        return null;
+      }
+      const before = turns.slice(0, index);
+      const usersBefore = before.filter((turn) => turn.role === 'user').length;
+      const answersBefore = before.filter((turn) => turn.role === 'assistant').length;
+      if (usersBefore !== answersBefore) {
+        return null;
+      }
+      const text = next.text.trim();
       return text.length > 0 ? text : null;
     }, opts.timeoutMs);
-    if (reply !== null && this.state === 'sent') {
+    // Only the reply to the message currently in flight closes it. An older
+    // reply read later must not reset the state of a newer send.
+    if (reply !== null && this.state === 'sent' && normalize(opts.sentText) === normalize(this.draftText)) {
       this.state = 'idle';
       this.draftText = '';
     }
@@ -391,6 +531,7 @@ export class DomChatAdapter implements SiteAdapter {
       adapter: { id: this.id, version: this.version, contractVersion: this.contractVersion },
       dom: {
         expected: this.domVersion,
+        registryVersion: this.registryVersion,
         requiredLocators: [...this.required],
         missingLocators: probe ? this.required.filter((name) => !found.includes(name)) : [...this.required],
       },
@@ -427,21 +568,38 @@ export class DomChatAdapter implements SiteAdapter {
     return this.tabId;
   }
 
+  private hostOfCurrentTab(): string | null {
+    return this.currentUrl ? hostOf(this.currentUrl) : null;
+  }
+
   private async findTab(): Promise<void> {
     const tabs = await this.requireBrowser().listTabs();
     const tab = tabs.find((candidate) => isSiteUrl(candidate.url, this.hosts));
     if (!tab) {
       this.tabId = null;
+      this.currentUrl = null;
       throw new HumanInterventionRequiredError(this.openHint, this.id);
     }
     this.tabId = tab.id;
+    this.currentUrl = tab.url;
+    this.tabConfirmedAt = Date.now();
   }
 
-  /** Re-finds the tab when it was closed or the browser reconnected (ids change). */
+  /**
+   * Confirms the tab is still open. The answer is trusted for tabCheckMs, so a
+   * long relay does not ask the browser for its tab list on every step. A failed
+   * page call resets the trust (see evalPage).
+   */
   private async ensureTab(): Promise<void> {
+    if (this.tabId && Date.now() - this.tabConfirmedAt < this.tabCheckMs) {
+      return;
+    }
     if (this.tabId) {
       const tabs = await this.requireBrowser().listTabs();
-      if (tabs.some((tab) => tab.id === this.tabId && isSiteUrl(tab.url, this.hosts))) {
+      const tab = tabs.find((candidate) => candidate.id === this.tabId && isSiteUrl(candidate.url, this.hosts));
+      if (tab) {
+        this.currentUrl = tab.url;
+        this.tabConfirmedAt = Date.now();
         return;
       }
     }
@@ -449,7 +607,13 @@ export class DomChatAdapter implements SiteAdapter {
   }
 
   private async evalPage<T>(script: string): Promise<T> {
-    return (await this.requireBrowser().evaluate(this.requireTab(), script)) as T;
+    try {
+      return (await this.requireBrowser().evaluate(this.requireTab(), script)) as T;
+    } catch (error) {
+      // The tab may have gone: the next call checks the tab list again.
+      this.tabConfirmedAt = 0;
+      throw error;
+    }
   }
 
   private async probe(): Promise<Probe> {
@@ -460,11 +624,25 @@ export class DomChatAdapter implements SiteAdapter {
     return this.evalPage<{ turns: Turn[]; generating: boolean }>(this.conversationScript());
   }
 
-  /** Number of user messages that match the message being sent. */
+  /** Number of user messages that contain the message being sent. */
   private async countMatches(): Promise<number> {
-    const key = prefixHash(this.draftText);
+    const key = normalize(this.draftText);
     const conversation = await this.readConversation();
-    return conversation.turns.filter((turn) => turn.role === 'user' && prefixHash(turn.text) === key).length;
+    return conversation.turns.filter((turn) => turn.role === 'user' && normalize(turn.text).includes(key)).length;
+  }
+
+  /** Fingerprint from a probe: required locators present, plus the structure of editor and send button. */
+  private fingerprintOf(probe: Probe): string | null {
+    if (!probe.shape.editor) {
+      return null;
+    }
+    const data = {
+      domVersion: this.domVersion,
+      requiredPresent: this.required.filter((name) => probe.presence[name]).sort(),
+      editor: probe.shape.editor,
+      send: probe.shape.send,
+    };
+    return `fp1:${createHash('sha256').update(JSON.stringify(data)).digest('hex')}`;
   }
 
   private async waitUntil<T>(check: () => Promise<T | null>, timeoutMs: number): Promise<T | null> {
@@ -485,7 +663,7 @@ export class DomChatAdapter implements SiteAdapter {
 
   /** Every script is built here, from the registry. Message text is never placed in a script. */
   private script(body: string): string {
-    return `(() => { const S = ${JSON.stringify(this.locators)}; const D = ${JSON.stringify(this.dismissButtonText)}; const q = (k) => document.querySelector(S[k]); ${body} })()`;
+    return `(() => { const S = ${JSON.stringify(this.locators)}; const D = ${JSON.stringify(this.dismissButtonText === null ? null : this.dismissButtonText.toLowerCase())}; const q = (k) => document.querySelector(S[k]); const flat = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase(); ${body} })()`;
   }
 
   private probeScript(): string {
@@ -495,6 +673,16 @@ export class DomChatAdapter implements SiteAdapter {
       for (const name of Object.keys(S)) {
         try { presence[name] = !!document.querySelector(S[name]); } catch (e) { presence[name] = false; }
       }
+      // Structure only: tag names up to the body, and attribute NAMES that describe the element.
+      const KEEP = (n) => n.startsWith('data-') || n === 'role' || n === 'type' || n === 'name';
+      const shape = (el) => {
+        if (!el) return null;
+        const path = [];
+        let cur = el.parentElement;
+        while (cur && path.length < 4 && cur.tagName !== 'BODY') { path.push(cur.tagName); cur = cur.parentElement; }
+        const attrs = Array.from(el.attributes).map((a) => a.name).filter(KEEP).sort();
+        return { tag: el.tagName, path, attrs, editable: !!el.isContentEditable };
+      };
       return {
         editor: !!q('editor'),
         blocking: !!q('blockingPanel'),
@@ -504,7 +692,8 @@ export class DomChatAdapter implements SiteAdapter {
         generating: !!q('stopButton'),
         presence,
         userTurns: document.querySelectorAll(S.userTurn || '#nova-none').length,
-        assistantTurns: document.querySelectorAll(S.assistantTurn || '#nova-none').length
+        assistantTurns: document.querySelectorAll(S.assistantTurn || '#nova-none').length,
+        shape: { editor: shape(q('editor')), send: shape(send) }
       };
     `);
   }
@@ -544,13 +733,13 @@ export class DomChatAdapter implements SiteAdapter {
     `);
   }
 
-  /** Clicks the panel's dismiss button; when the site names it, the text must match too. */
+  /** Clicks the panel's dismiss button; when the site names it, its text must contain that name. */
   private dismissPanelScript(): string {
     return this.script(`
       const candidates = Array.from(document.querySelectorAll(S.dismissPanel));
       const button = D === null
         ? candidates[0]
-        : candidates.find((el) => (el.textContent || '').trim() === D);
+        : candidates.find((el) => flat(el.textContent).includes(D));
       if (!button) return false;
       button.click();
       return true;
@@ -571,17 +760,28 @@ function normalize(text: string): string {
   return text.replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
-/** Hash of the first characters of a message, used to match a message on the page. */
-function prefixHash(text: string): string {
-  return createHash('sha256').update(normalize(text).slice(0, PREFIX_CHARS)).digest('hex');
+/** True when the page text contains the whole expected text (whitespace and case ignored). */
+function containsText(haystack: string | null, needle: string): boolean {
+  if (haystack === null) {
+    return false;
+  }
+  const key = normalize(needle);
+  return key.length > 0 && normalize(haystack).includes(key);
+}
+
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
 }
 
 /** True only for the site's own host (or its sub-domain), never for a look-alike. */
 export function isSiteUrl(url: string, hosts: readonly string[]): boolean {
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    return hosts.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
-  } catch {
+  const host = hostOf(url);
+  if (host === null) {
     return false;
   }
+  return hosts.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
 }

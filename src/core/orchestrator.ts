@@ -72,6 +72,13 @@ export interface OrchestratorOptions {
   rateLimitRetryMs?: number;
   /** Clock used for approval and event timestamps (tests inject one). */
   now?: () => Date;
+  /**
+   * Draft Mode (Commit 7). The text is typed into the editor, but nothing is
+   * sent until the manager approves that exact message (Router.approveSend).
+   * Typing is not sending, so the question before writing is skipped in this
+   * mode. Off by default; live use switches it on.
+   */
+  draftMode?: boolean;
 }
 
 export const DEFAULT_RATE_LIMIT_RETRY_MS = 60_000;
@@ -128,6 +135,7 @@ export class Orchestrator implements WorkflowEngine {
   private readonly retryDelayMs: number;
   private readonly rateLimitRetryMs: number;
   private readonly now: () => Date;
+  private readonly draftMode: boolean;
   private readonly adapters = new Map<string, SiteAdapter>();
   private readonly connected = new Set<string>();
   private readonly connecting = new Map<string, Promise<void>>();
@@ -145,6 +153,7 @@ export class Orchestrator implements WorkflowEngine {
     this.retryDelayMs = options.retryDelayMs ?? 200;
     this.rateLimitRetryMs = options.rateLimitRetryMs ?? DEFAULT_RATE_LIMIT_RETRY_MS;
     this.now = options.now ?? (() => new Date());
+    this.draftMode = options.draftMode ?? false;
 
     for (const adapter of options.adapters ?? []) {
       this.registerAdapter(adapter);
@@ -385,7 +394,9 @@ export class Orchestrator implements WorkflowEngine {
 
     // A stored draft was approved before it was written (the row is created
     // only after approval), so resuming it does not ask again.
-    const alreadyApproved = existing?.status === 'draft';
+    // A draft written in Draft Mode has a pending send row: it is not approved,
+    // whatever the process setting is now.
+    const alreadyApproved = existing?.status === 'draft' && this.store.sendApprovalFor(existing.id) === null;
 
     // An earlier send failed for good: only an explicit, unused approval
     // allows another send. Checked before anything is written.
@@ -401,7 +412,7 @@ export class Orchestrator implements WorkflowEngine {
       resendApproved = true;
     }
 
-    if (!alreadyApproved) {
+    if (!alreadyApproved && !this.draftMode) {
       const preview = redactText(body.slice(0, 200));
       const approved = await this.approval.requestApproval({ adapterId: adapter.id, preview });
       if (!approved) {
@@ -450,6 +461,11 @@ export class Orchestrator implements WorkflowEngine {
     if (!existing) {
       this.store.insertMessage(message);
     }
+    if (this.draftMode) {
+      // Waits for the manager's approval (Router.approveSend). Survives restarts,
+      // and makes a process without Draft Mode refuse to send it.
+      this.store.sendPending(message.id);
+    }
 
     await this.withRetry(() => this.recoverOnError(adapter, () => adapter.write(body)));
     if (this.stopActive()) {
@@ -459,6 +475,17 @@ export class Orchestrator implements WorkflowEngine {
         kind: 'WAITING_FOR_USER',
         reason: `${ERROR_CODES.EMERGENCY_STOP}: text typed, not sent`,
       });
+    }
+    if (this.draftMode) {
+      // Draft Mode: the text is in the editor. Sending needs an unused approval
+      // of this exact message, consumed here, right before the click.
+      if (!this.store.sendConsume(message.id, this.now().toISOString())) {
+        return this.pauseHop(task, step.index, {
+          kind: 'HUMAN_APPROVAL_REQUIRED',
+          reason: `draft for '${adapter.id}' is in the editor; approve the send of message ${message.id} first`,
+        });
+      }
+      this.note(task, step.index, 'SendUsed', { messageId: message.id });
     }
     // Marked as sent before the actual send: if we crash mid-send we must not
     // resend on resume, we ask the manager.

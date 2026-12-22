@@ -5,7 +5,7 @@
 **وضعیت:** کد و تست‌ها کامل (161/161). هیچ تست زنده‌ای انجام نشده؛ فقط Mock و fixture.
 
 ## ۱. Core چه تغییری کرد؟
-- **تغییر رفتاری:** صفر. `orchestrator.ts`، `router.ts`، `queue.ts`، `contracts.ts`، `errors.ts` دست‌نخورده‌اند.
+- **تغییر رفتاری:** یک مورد (اصلاح‌شده در Commit 7 از نظر مستندات). در Commit 6 یک تغییر رفتاری در Core رخ داد: Adapter نصب‌نشده از `FAILED` به `WAITING_FOR_USER` رفت (بخش ۳، مورد ۳). این تغییر در `orchestrator.ts` و تست آن است. پیش از این، همین سند ادعا می‌کرد که تغییر رفتاری صفر است؛ آن ادعا نادرست بود. بقیهٔ فایل‌های Core که این سند نام برده بود (`router.ts`، `queue.ts`، `contracts.ts`، `errors.ts`) در Commit 6 تغییر رفتاری نداشته‌اند. (تاریخچهٔ Git پس از merge فشرده شده؛ اگر دقیق‌ترین کامیت لازم است، از شمارهٔ PR #6 استفاده کنید.)
 - **تغییرات افزایشی:**
   - `notifier.ts`: هر اعلان `v`، `action` و `command` دارد (ساختاریافته). فراخوانان قبلی دست‌نخورده‌اند؛ امضای Sink به `StructuredNotice` تغییر کرد (فقط داخل پروژه استفاده می‌شود).
   - `store.ts`: متدهای فقط‌خواندنی شمارش (`countTasksByState`، `countQueueByStatus`، `countEventsByType`، `countMessagesByAdapterAndStatus`).

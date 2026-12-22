@@ -19,6 +19,10 @@ export const CHATGPT_LOCATORS: LocatorRegistry = {
   adapterId: CHATGPT_ADAPTER_ID,
   adapterVersion: CHATGPT_ADAPTER_VERSION,
   domVersion: 'chatgpt-dom-2026-12-22',
+  // Selector-set version, independent of the adapter code version (Commit 7).
+  registryVersion: '0.1.0',
+  // Null until calibrated on the manager's Chrome with `npm run live-check`.
+  fingerprint: null,
   locators: {
     editor: 'div#prompt-textarea[contenteditable="true"], div[contenteditable="true"].ProseMirror',
     sendButton:
