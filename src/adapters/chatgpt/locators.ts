@@ -27,8 +27,13 @@ export const CHATGPT_LOCATORS: LocatorRegistry = {
     turn: '[data-message-author-role]',
     userTurn: '[data-message-author-role="user"]',
     assistantTurn: '[data-message-author-role="assistant"]',
-    roleAttribute: 'data-message-author-role',
     blockingPanel: '[role="dialog"]',
     dismissPanel: '[role="dialog"] button[aria-label="Close"]',
+  },
+  // The page is "ready" only when these exist. Anything else may be missing
+  // while the page is idle (the send button appears after typing).
+  required: ['editor'],
+  attributes: {
+    roleAttribute: 'data-message-author-role',
   },
 };

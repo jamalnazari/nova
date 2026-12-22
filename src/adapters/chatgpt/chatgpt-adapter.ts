@@ -69,6 +69,10 @@ interface Probe {
   sendFound: boolean;
   sendEnabled: boolean;
   generating: boolean;
+  /** Locator name -> present on the page. Names and flags only. */
+  presence: Record<string, boolean>;
+  userTurns: number;
+  assistantTurns: number;
 }
 
 interface Turn {
@@ -90,6 +94,8 @@ export class ChatGptAdapter implements SiteAdapter {
   private matchesBeforeClick = 0;
 
   private locators: Record<string, string>;
+  private attributes: Record<string, string>;
+  private required: readonly string[];
   private domVersion: string;
   private readonly timeouts: ChatGptTimeouts;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -97,6 +103,8 @@ export class ChatGptAdapter implements SiteAdapter {
   constructor(options: ChatGptAdapterOptions = {}) {
     const registry = options.locators ?? CHATGPT_LOCATORS;
     this.locators = registry.locators;
+    this.attributes = registry.attributes ?? {};
+    this.required = registry.required ?? [];
     this.domVersion = registry.domVersion;
     this.timeouts = { ...DEFAULT_CHATGPT_TIMEOUTS, ...options.timeouts };
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -108,6 +116,8 @@ export class ChatGptAdapter implements SiteAdapter {
     // and not empty. Otherwise the built-in registry stays in use.
     if (ctx.locators.adapterId === this.id && Object.keys(ctx.locators.locators).length > 0) {
       this.locators = ctx.locators.locators;
+      this.attributes = ctx.locators.attributes ?? this.attributes;
+      this.required = ctx.locators.required ?? this.required;
       this.domVersion = ctx.locators.domVersion;
     }
     await this.findTab();
@@ -135,21 +145,35 @@ export class ChatGptAdapter implements SiteAdapter {
     }
     const editor = probe?.editor ?? false;
     const blocking = probe?.blocking ?? false;
+    const found = probe ? Object.keys(probe.presence).filter((name) => probe.presence[name]) : [];
+    // DOM drift detection: a required locator that is gone means the page changed.
+    const missing = this.required.filter((name) => !found.includes(name));
     return {
       adapterId: this.id,
       adapterVersion: this.version,
       contractVersion: this.contractVersion,
       domVersion: this.domVersion,
       features: {
-        ready: tabOpen && editor && !blocking,
+        ready: tabOpen && missing.length === 0 && !blocking,
         editor,
         sendButton: probe?.sendFound ?? false,
       },
       checks: [
         { name: 'tab-open', ok: tabOpen },
         { name: 'editor-found', ok: editor },
+        {
+          name: 'required-locators',
+          ok: tabOpen && missing.length === 0,
+          detail: missing.length > 0 ? `missing: ${missing.join(', ')}` : undefined,
+        },
         { name: 'no-blocking-panel', ok: tabOpen && !blocking },
       ],
+      metadata: {
+        locatorsVersion: this.domVersion,
+        requiredLocators: [...this.required],
+        missingLocators: tabOpen ? missing : [...this.required],
+        foundLocators: found,
+      },
     };
   }
 
@@ -169,6 +193,14 @@ export class ChatGptAdapter implements SiteAdapter {
       throw new AdapterDegradedError('A panel is blocking the ChatGPT editor', this.id, this.domVersion);
     }
     if (focus.length > 0) {
+      // The same text already in the editor is this draft (a retry after a
+      // rate limit or a restart): nothing to write again.
+      const current = await this.evalPage<string | null>(this.readEditorScript());
+      if (current !== null && normalize(current) === normalize(text)) {
+        this.draftText = text;
+        this.state = 'drafted';
+        return;
+      }
       // Never overwrite a draft the manager may have typed.
       throw new HumanInterventionRequiredError(
         'The ChatGPT editor already has text. Clear it or send it yourself, then continue.',
@@ -283,14 +315,37 @@ export class ChatGptAdapter implements SiteAdapter {
     }
   }
 
+  /**
+   * Structured snapshot for logs and support (schema nova.diagnose/1).
+   * Counts, flags and locator names only: never message text, never a selector value.
+   */
   async diagnose(): Promise<Record<string, unknown>> {
     const tabFound = this.tabId !== null;
-    if (!tabFound) {
-      return { adapterId: this.id, adapterVersion: this.version, domVersion: this.domVersion, state: this.state, tabFound };
-    }
-    const probe = await this.probe().catch(() => null);
-    // Counts and flags only: never message text.
-    return { adapterId: this.id, adapterVersion: this.version, domVersion: this.domVersion, state: this.state, tabFound, probe };
+    const probe = tabFound ? await this.probe().catch(() => null) : null;
+    const found = probe ? Object.keys(probe.presence).filter((name) => probe.presence[name]) : [];
+    return {
+      schema: 'nova.diagnose/1',
+      adapter: { id: this.id, version: this.version, contractVersion: this.contractVersion },
+      dom: {
+        expected: this.domVersion,
+        requiredLocators: [...this.required],
+        missingLocators: probe ? this.required.filter((name) => !found.includes(name)) : [...this.required],
+      },
+      state: this.state,
+      tabFound,
+      page: probe
+        ? {
+            editor: probe.editor,
+            blocking: probe.blocking,
+            sendFound: probe.sendFound,
+            sendEnabled: probe.sendEnabled,
+            generating: probe.generating,
+            userTurns: probe.userTurns,
+            assistantTurns: probe.assistantTurns,
+            locatorsPresent: found,
+          }
+        : null,
+    };
   }
 
   // ------------------------------------------------------------ internals
@@ -370,19 +425,27 @@ export class ChatGptAdapter implements SiteAdapter {
 
   /** Every script is built here, from the registry. Message text is never placed in a script. */
   private script(body: string): string {
-    return `(() => { const S = ${JSON.stringify(this.locators)}; const q = (k) => document.querySelector(S[k]); ${body} })()`;
+    return `(() => { const S = ${JSON.stringify(this.locators)}; const A = ${JSON.stringify(this.attributes)}; const q = (k) => document.querySelector(S[k]); ${body} })()`;
   }
 
   private probeScript(): string {
     return this.script(`
       const send = q('sendButton');
+      const presence = {};
+      for (const name of Object.keys(S)) {
+        try { presence[name] = !!document.querySelector(S[name]); } catch (e) { presence[name] = false; }
+      }
+      const role = A.roleAttribute;
       return {
         editor: !!q('editor'),
         blocking: !!q('blockingPanel'),
         dismiss: !!q('dismissPanel'),
         sendFound: !!send,
         sendEnabled: !!send && !send.disabled && send.getAttribute('aria-disabled') !== 'true',
-        generating: !!q('stopButton')
+        generating: !!q('stopButton'),
+        presence,
+        userTurns: document.querySelectorAll('[' + role + '="user"]').length,
+        assistantTurns: document.querySelectorAll('[' + role + '="assistant"]').length
       };
     `);
   }
@@ -406,7 +469,7 @@ export class ChatGptAdapter implements SiteAdapter {
   private conversationScript(): string {
     return this.script(`
       const turns = Array.from(document.querySelectorAll(S.turn)).map((el) => ({
-        role: el.getAttribute(S.roleAttribute) || '',
+        role: el.getAttribute(A.roleAttribute) || '',
         text: el.textContent || ''
       }));
       return { turns, generating: !!q('stopButton') };

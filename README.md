@@ -29,7 +29,22 @@ npm install
 npm test        # تست‌ها
 npm run demo    # یک رلهٔ کامل روی آداپتورهای ساختگی + Audit Trail
 npm run browser-demo  # فهرست تب‌ها و ۲۰ خط آخر یک تب مجاز (نیاز به Chrome با CDP)
+npm run ops -- status                       # وضعیت Taskها و صف (NOVA_DB_PATH برای دیتابیس)
+npm run ops -- timeline <taskId>            # تاریخچهٔ کامل یک Task
+npm run ops -- resume <taskId>              # ادامه از آخرین نقطهٔ معتبر (فقط با دستور مدیر)
+npm run ops -- approve-resend <messageId> --yes   # اجازهٔ یک‌بارهٔ ارسال دوبارهٔ پیام failed
+npm run ops -- task <taskId>                # وضعیت دقیق یک Task (JSON، بدون متن پیام)
+npm run ops -- stop --by <name> --reason <text>   # توقف اضطراری: هیچ پیامی نوشته یا ارسال نمی‌شود
+npm run ops -- clear-stop --by <name>       # رفع توقف اضطراری (Taskهای متوقف هنوز منتظر resume‌اند)
 ```
+
+## Commit 5 (Router، Queue، Notification، Timeline، Replay، E2E)
+
+- صف با اجارهٔ هر Adapter: دو Task هم‌زمان روی یک سایت اجرا نمی‌شوند و نوبت FIFO حفظ می‌شود.
+- اعلان فقط برای سه توقف: `WAITING_FOR_USER`، `RATE_LIMITED`، `HUMAN_APPROVAL_REQUIRED`.
+- Retry با زمان‌بندی برای `RATE_LIMITED`؛ ارسال دوباره فقط با تأیید صریح و یک‌بارهٔ مدیر.
+- Event با نسخهٔ envelope (`v`, `taskId`, `correlationId`, `step`) و کد خطای ثابت (`ERROR_CODES`).
+- تست End-to-End روی Mock و صفحهٔ ساختگی ChatGPT؛ تست زنده نشده است.
 
 ## اصول
 
