@@ -31,7 +31,32 @@ export type AuditEventType =
   | 'MessageSkipped'
   | 'TaskWaitingForUser'
   | 'TaskCompleted'
-  | 'TaskFailed';
+  | 'TaskFailed'
+  | 'TaskStateChanged'
+  | 'TaskQueued'
+  | 'TaskLeased'
+  | 'TaskParked'
+  | 'TaskResumed'
+  | 'NoticeSent'
+  | 'ResendApproved'
+  | 'ResendUsed'
+  | 'EmergencyStop'
+  | 'EmergencyStopCleared';
+
+/**
+ * Why a task stopped before its end. The three kinds are the ones the manager
+ * is notified about (Commit 5). The kind decides what the queue does next:
+ *  - WAITING_FOR_USER: parked until the manager resumes it.
+ *  - RATE_LIMITED: parked and retried by the queue at `retryAfterMs`.
+ *  - HUMAN_APPROVAL_REQUIRED: parked until the manager approves (send or resend).
+ */
+export type PauseKind = 'WAITING_FOR_USER' | 'RATE_LIMITED' | 'HUMAN_APPROVAL_REQUIRED';
+
+export interface PauseInfo {
+  kind: PauseKind;
+  reason: string;
+  retryAfterMs?: number;
+}
 
 export interface AuditEvent {
   id: number;
@@ -111,7 +136,12 @@ export interface LocatorRegistry {
   adapterId: string;
   adapterVersion: string;
   domVersion: string;
+  /** Selector name -> CSS selector. */
   locators: Record<string, string>;
+  /** Locator names that must exist for the page to count as ready. */
+  required?: readonly string[];
+  /** Non-selector values the adapter needs (attribute names, for example). */
+  attributes?: Record<string, string>;
 }
 
 export interface CapabilityCheck {
@@ -127,6 +157,17 @@ export interface CapabilityCheck {
  */
 export const CONTRACT_VERSION = '1.0.0';
 
+/**
+ * What the capability check saw, as names only (never page text). Lets the
+ * manager and the logs tell a DOM drift apart from a plain connection problem.
+ */
+export interface CapabilityMetadata {
+  locatorsVersion: string | null;
+  requiredLocators: string[];
+  missingLocators: string[];
+  foundLocators: string[];
+}
+
 export interface Capability {
   adapterId: string;
   adapterVersion: string;
@@ -134,6 +175,7 @@ export interface Capability {
   domVersion: string | null;
   features: Record<string, boolean>;
   checks: CapabilityCheck[];
+  metadata?: CapabilityMetadata;
 }
 
 /** Everything an adapter is allowed to touch. */
@@ -260,6 +302,8 @@ export interface RunResult {
   sent: number;
   skipped: number;
   error: string | null;
+  /** Set when state is WAITING_FOR_USER: why, and when a retry is due. */
+  pause: PauseInfo | null;
 }
 
 export interface WorkflowEngine {

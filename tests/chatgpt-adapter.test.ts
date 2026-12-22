@@ -78,7 +78,7 @@ test('capability check reports the DOM version from the registry and does not wr
 });
 
 test('diagnose reports counts and flags only, never message text', async () => {
-  const { browser, adapter } = await readyAdapter();
+  const { adapter } = await readyAdapter();
   await adapter.write('TOP-SECRET-MARKER-42');
   const report = JSON.stringify(await adapter.diagnose());
   assert.equal(report.includes('TOP-SECRET-MARKER-42'), false);

@@ -3,11 +3,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   CONTRACT_VERSION,
   type ApprovalPort,
+  type AuditEventType,
   type BrowserController,
   type Capability,
   type CreateTaskOptions,
   type LocatorRegistry,
   type Message,
+  type PauseInfo,
   type RelayHop,
   type RunResult,
   type SiteAdapter,
@@ -16,14 +18,23 @@ import {
   type WorkflowEngine,
 } from './contracts.js';
 import type { AuditTrail } from './audit.js';
+import { ERROR_CODES } from './errors.js';
 import {
   AdapterDegradedError,
   HumanInterventionRequiredError,
   NovaError,
   RateLimitedError,
+  TransientError,
   isRetryable,
 } from './errors.js';
-import type { NovaEventBus } from './events.js';
+import {
+  EVENT_PAYLOAD_VERSION,
+  type EventEnvelope,
+  type NovaEventBus,
+  type NovaEventMap,
+  type NovaEventName,
+  type NovaEventPayload,
+} from './events.js';
 import { assertTransition, isTerminal } from './state-machine.js';
 import type { Store } from './store.js';
 import { redactText } from './redact.js';
@@ -33,12 +44,16 @@ export type { CreateTaskOptions, RelayHop, RunResult } from './contracts.js';
 /**
  * Workflow Engine / Orchestrator.
  *
- * - event driven (ChatGPT pre-condition #2)
+ * - event driven (ChatGPT pre-condition #2); every event carries the v1 envelope
  * - idempotent: every hop is keyed by (correlationId, contentHash, toId), so a
  *   resume or a retry never sends the same message twice (pre-condition #3)
  * - human-in-the-loop: every send goes through the ApprovalPort
  * - a dropped connection never triggers an automatic re-send: the task pauses
  *   in WAITING_FOR_USER and asks the manager
+ * - a failed message is sent again only with an explicit, single-use approval
+ *   (Store.resendApprove), never automatically
+ *
+ * Notifications and queueing are not done here: the Router reads RunResult.pause.
  */
 
 export interface OrchestratorOptions {
@@ -53,12 +68,19 @@ export interface OrchestratorOptions {
   readReplyTimeoutMs?: number;
   maxAttempts?: number;
   retryDelayMs?: number;
+  /** Minimum wait after a rate limit before the queue retries (default 60 s). */
+  rateLimitRetryMs?: number;
+  /** Clock used for approval and event timestamps (tests inject one). */
+  now?: () => Date;
 }
+
+export const DEFAULT_RATE_LIMIT_RETRY_MS = 60_000;
 
 export interface HopOutcome {
   reply: string;
   sent: boolean;
   paused: boolean;
+  pause?: PauseInfo;
 }
 
 export function hashContent(body: string, toAdapterId: string): string {
@@ -84,6 +106,15 @@ class UnsupportedBrowserController implements BrowserController {
   }
 }
 
+interface HopStep {
+  taskId: string;
+  index: number;
+  fromId: string;
+  toAdapterId: string;
+  subject: string;
+  body: string;
+}
+
 export class Orchestrator implements WorkflowEngine {
   private readonly store: Store;
   private readonly audit: AuditTrail;
@@ -95,6 +126,8 @@ export class Orchestrator implements WorkflowEngine {
   private readonly readReplyTimeoutMs: number;
   private readonly maxAttempts: number;
   private readonly retryDelayMs: number;
+  private readonly rateLimitRetryMs: number;
+  private readonly now: () => Date;
   private readonly adapters = new Map<string, SiteAdapter>();
   private readonly connected = new Set<string>();
   private readonly connecting = new Map<string, Promise<void>>();
@@ -110,6 +143,8 @@ export class Orchestrator implements WorkflowEngine {
     this.readReplyTimeoutMs = options.readReplyTimeoutMs ?? 30_000;
     this.maxAttempts = options.maxAttempts ?? 3;
     this.retryDelayMs = options.retryDelayMs ?? 200;
+    this.rateLimitRetryMs = options.rateLimitRetryMs ?? DEFAULT_RATE_LIMIT_RETRY_MS;
+    this.now = options.now ?? (() => new Date());
 
     for (const adapter of options.adapters ?? []) {
       this.registerAdapter(adapter);
@@ -122,6 +157,11 @@ export class Orchestrator implements WorkflowEngine {
 
   getAdapter(id: string): SiteAdapter | undefined {
     return this.adapters.get(id);
+  }
+
+  /** The stop flag lives in the database, so every process sees the same answer. */
+  stopActive(): boolean {
+    return this.store.emergencyStop() !== null;
   }
 
   /** Creates the task and persists the route, so it can be resumed later. */
@@ -142,7 +182,7 @@ export class Orchestrator implements WorkflowEngine {
       }
 
       const id = randomUUID();
-      const now = new Date().toISOString();
+      const now = this.now().toISOString();
       const fresh: Task = {
         id,
         correlationId,
@@ -167,8 +207,13 @@ export class Orchestrator implements WorkflowEngine {
         });
       });
 
-      this.audit.record('TaskCreated', { taskId: id, correlationId, hops: hops.length });
-      this.store.appendEvent({ taskId: id, type: 'TaskCreated', payload: { hops: hops.length } });
+      const payload = { taskId: id, correlationId, hops: hops.length };
+      this.audit.record('TaskCreated', payload);
+      this.store.appendEvent({
+        taskId: id,
+        type: 'TaskCreated',
+        payload: { ...payload, ...this.envelope(fresh, null) },
+      });
       return { task: fresh, created: true };
     });
 
@@ -176,8 +221,7 @@ export class Orchestrator implements WorkflowEngine {
     // that could still be rolled back.
     if (created) {
       this.events?.emitEvent('TaskCreated', {
-        taskId: task.id,
-        correlationId,
+        ...this.envelope(task, null),
         hops: hops.length,
       });
     }
@@ -206,14 +250,14 @@ export class Orchestrator implements WorkflowEngine {
     );
   }
 
-  /** Runs (or resumes) a task. Never throws on adapter failures: the task ends in FAILED. */
+  /** Runs (or resumes) a task. Never throws on adapter failures: the task ends in FAILED or WAITING_FOR_USER. */
   async run(taskId: string): Promise<RunResult> {
     const task = this.store.getTask(taskId);
     if (!task) {
       throw new Error(`Unknown task: ${taskId}`);
     }
     if (isTerminal(task.state)) {
-      return this.result(task, 0, 0, 0, task.error);
+      return this.result(task, 0, 0, 0, task.error, null);
     }
 
     if (task.state === 'CREATED' || task.state === 'WAITING_FOR_USER') {
@@ -227,11 +271,17 @@ export class Orchestrator implements WorkflowEngine {
 
     try {
       for (const step of steps) {
+        if (this.stopActive()) {
+          return this.pauseAndReturn(task, steps.length, sent, skipped, {
+            kind: 'WAITING_FOR_USER',
+            reason: `${ERROR_CODES.EMERGENCY_STOP}: nothing is sent until the stop is cleared`,
+          });
+        }
         const body = step.body.replaceAll('{{prev}}', previousReply);
         const outcome = await this.runHop(task, step, body);
 
         if (outcome.paused) {
-          return this.result(task, steps.length, sent, skipped, null);
+          return this.result(task, steps.length, sent, skipped, null, outcome.pause ?? null);
         }
         if (outcome.sent) {
           sent += 1;
@@ -242,46 +292,44 @@ export class Orchestrator implements WorkflowEngine {
         this.store.setTaskProgress(task.id, step.index + 1);
       }
 
+      this.emit(task, null, 'RouteCompleted', { taskId: task.id, hops: steps.length });
       this.transition(task, 'COMPLETED');
-      this.audit.record('RouteCompleted', {
-        taskId: task.id,
-        correlationId: task.correlationId,
-        hops: steps.length,
-      });
-      this.audit.record('TaskCompleted', { taskId: task.id, correlationId: task.correlationId });
-      this.store.appendEvent({ taskId: task.id, type: 'RouteCompleted', payload: { hops: steps.length } });
-      this.events?.emitEvent('RouteCompleted', { taskId: task.id, hops: steps.length });
-      this.events?.emitEvent('TaskCompleted', { taskId: task.id });
+      this.emit(task, null, 'TaskCompleted', { taskId: task.id });
 
-      return this.result(task, steps.length, sent, skipped, null);
+      return this.result(task, steps.length, sent, skipped, null, null);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof HumanInterventionRequiredError || error instanceof RateLimitedError) {
-        // Not a bug: the task waits until the manager (or time) can unblock it.
-        this.pause(task, `${error.name}: ${message}`);
-        return this.result(task, steps.length, sent, skipped, null);
+      if (error instanceof HumanInterventionRequiredError) {
+        // Not a bug: a person must unblock the page.
+        return this.pauseAndReturn(task, steps.length, sent, skipped, {
+          kind: 'WAITING_FOR_USER',
+          reason: `${error.name}: ${message}`,
+        });
+      }
+      if (error instanceof RateLimitedError) {
+        // The site's hint is a minimum; our own floor applies on top of it.
+        const retryAfterMs = Math.max(error.retryAfterMs ?? 0, this.rateLimitRetryMs);
+        return this.pauseAndReturn(task, steps.length, sent, skipped, {
+          kind: 'RATE_LIMITED',
+          reason: `${error.name}: ${message}`,
+          retryAfterMs,
+        });
       }
       const label = error instanceof NovaError ? `${error.name}: ${message}` : message;
       this.fail(task, label);
-      return this.result(task, steps.length, sent, skipped, label);
+      return this.result(task, steps.length, sent, skipped, label, null);
     }
   }
 
-  private async runHop(
-    task: Task,
-    step: {
-      taskId: string;
-      index: number;
-      fromId: string;
-      toAdapterId: string;
-      subject: string;
-      body: string;
-    },
-    body: string,
-  ): Promise<HopOutcome> {
+  private async runHop(task: Task, step: HopStep, body: string): Promise<HopOutcome> {
     const adapter = this.adapters.get(step.toAdapterId);
     if (!adapter) {
-      throw new Error(`No adapter registered for '${step.toAdapterId}'`);
+      // Not a bug and not a failure: this process cannot run the hop. The task
+      // waits so that a process with the adapter can take it.
+      return this.pauseHop(task, step.index, {
+        kind: 'WAITING_FOR_USER',
+        reason: `adapter '${step.toAdapterId}' is not registered in this process`,
+      });
     }
 
     await this.ensureConnected(adapter);
@@ -291,19 +339,7 @@ export class Orchestrator implements WorkflowEngine {
 
     // Already delivered and answered: never send twice.
     if (existing && existing.status === 'received') {
-      this.audit.record('MessageSkipped', {
-        taskId: task.id,
-        correlationId: task.correlationId,
-        toId: step.toAdapterId,
-        contentHash,
-        reason: 'already-received',
-      });
-      this.store.appendEvent({
-        taskId: task.id,
-        type: 'MessageSkipped',
-        payload: { toId: step.toAdapterId, reason: 'already-received' },
-      });
-      this.events?.emitEvent('MessageSkipped', {
+      this.emit(task, step.index, 'MessageSkipped', {
         taskId: task.id,
         toId: step.toAdapterId,
         contentHash,
@@ -312,18 +348,7 @@ export class Orchestrator implements WorkflowEngine {
       return { reply: existing.reply ?? '', sent: false, paused: false };
     }
 
-    this.audit.record('MessageQueued', {
-      taskId: task.id,
-      correlationId: task.correlationId,
-      toId: step.toAdapterId,
-      contentHash,
-    });
-    this.store.appendEvent({
-      taskId: task.id,
-      type: 'MessageQueued',
-      payload: { toId: step.toAdapterId, contentHash },
-    });
-    this.events?.emitEvent('MessageQueued', {
+    this.emit(task, step.index, 'MessageQueued', {
       taskId: task.id,
       correlationId: task.correlationId,
       toId: step.toAdapterId,
@@ -331,24 +356,7 @@ export class Orchestrator implements WorkflowEngine {
 
     const capability = await adapter.capabilityCheck();
     this.assertCapability(adapter, capability);
-    this.audit.record('AdapterReady', {
-      taskId: task.id,
-      correlationId: task.correlationId,
-      adapterId: adapter.id,
-      adapterVersion: adapter.version,
-      contractVersion: adapter.contractVersion,
-      domVersion: capability.domVersion,
-    });
-    this.store.appendEvent({
-      taskId: task.id,
-      type: 'AdapterReady',
-      payload: {
-        adapterId: adapter.id,
-        adapterVersion: adapter.version,
-        contractVersion: adapter.contractVersion,
-      },
-    });
-    this.events?.emitEvent('AdapterReady', {
+    this.emit(task, step.index, 'AdapterReady', {
       taskId: task.id,
       adapterId: adapter.id,
       adapterVersion: adapter.version,
@@ -361,22 +369,13 @@ export class Orchestrator implements WorkflowEngine {
     if (existing && existing.status === 'sent') {
       const reply = await this.tryReadReply(adapter, body);
       if (reply === null) {
-        this.pause(task, 'message already sent but no reply received');
-        return { reply: '', sent: false, paused: true };
+        return this.pauseHop(task, step.index, {
+          kind: 'WAITING_FOR_USER',
+          reason: 'message already sent but no reply received',
+        });
       }
       this.store.updateMessage(existing.id, 'received', reply);
-      this.audit.record('ReplyReceived', {
-        taskId: task.id,
-        correlationId: task.correlationId,
-        fromId: step.toAdapterId,
-        length: reply.length,
-      });
-      this.store.appendEvent({
-        taskId: task.id,
-        type: 'ReplyReceived',
-        payload: { fromId: step.toAdapterId, length: reply.length },
-      });
-      this.events?.emitEvent('ReplyReceived', {
+      this.emit(task, step.index, 'ReplyReceived', {
         taskId: task.id,
         fromId: step.toAdapterId,
         length: reply.length,
@@ -384,19 +383,55 @@ export class Orchestrator implements WorkflowEngine {
       return { reply, sent: false, paused: false };
     }
 
-    // An earlier send failed for good: do not send again without the manager.
+    // A stored draft was approved before it was written (the row is created
+    // only after approval), so resuming it does not ask again.
+    const alreadyApproved = existing?.status === 'draft';
+
+    // An earlier send failed for good: only an explicit, unused approval
+    // allows another send. Checked before anything is written.
+    let resendApproved = false;
     if (existing && existing.status === 'failed') {
-      this.pause(task, `an earlier send to '${adapter.id}' failed; confirm before sending again`);
-      return { reply: '', sent: false, paused: true };
+      const approval = this.store.resendApprovalFor(existing.id);
+      if (!approval || approval.usedAt !== null) {
+        return this.pauseHop(task, step.index, {
+          kind: 'HUMAN_APPROVAL_REQUIRED',
+          reason: `an earlier send to '${adapter.id}' failed; approve the resend of message ${existing.id} first`,
+        });
+      }
+      resendApproved = true;
     }
 
-    const approved = await this.approval.requestApproval({
-      adapterId: adapter.id,
-      preview: redactText(body.slice(0, 200)),
-    });
-    if (!approved) {
-      this.pause(task, `send to '${adapter.id}' was not approved`);
-      return { reply: '', sent: false, paused: true };
+    if (!alreadyApproved) {
+      const preview = redactText(body.slice(0, 200));
+      const approved = await this.approval.requestApproval({ adapterId: adapter.id, preview });
+      if (!approved) {
+        return this.pauseHop(task, step.index, {
+          kind: 'HUMAN_APPROVAL_REQUIRED',
+          reason: `send to '${adapter.id}' was not approved`,
+        });
+      }
+    }
+
+    // Last checkpoint before anything is written. No await follows until the
+    // write below, so a stop requested during the approval is honoured here.
+    if (this.stopActive()) {
+      return this.pauseHop(task, step.index, {
+        kind: 'WAITING_FOR_USER',
+        reason: `${ERROR_CODES.EMERGENCY_STOP}: nothing is sent until the stop is cleared`,
+      });
+    }
+
+    if (resendApproved && existing) {
+      // Single use: consumed right before the resend starts.
+      if (!this.store.resendConsume(existing.id, this.now().toISOString())) {
+        return this.pauseHop(task, step.index, {
+          kind: 'HUMAN_APPROVAL_REQUIRED',
+          reason: `the resend approval for message ${existing.id} was already used`,
+        });
+      }
+      this.store.updateMessage(existing.id, 'draft', null);
+      this.audit.record('ResendUsed', { taskId: task.id, correlationId: task.correlationId, messageId: existing.id });
+      this.note(task, step.index, 'ResendUsed', { messageId: existing.id });
     }
 
     const message: Message = {
@@ -410,35 +445,35 @@ export class Orchestrator implements WorkflowEngine {
       reply: null,
       contentHash,
       status: 'draft',
-      createdAt: new Date().toISOString(),
+      createdAt: this.now().toISOString(),
     };
     if (!existing) {
       this.store.insertMessage(message);
     }
 
     await this.withRetry(() => this.recoverOnError(adapter, () => adapter.write(body)));
+    if (this.stopActive()) {
+      // Text is typed but not sent. The message stays a draft; resume writes the
+      // same text again (idempotent) and only then sends.
+      return this.pauseHop(task, step.index, {
+        kind: 'WAITING_FOR_USER',
+        reason: `${ERROR_CODES.EMERGENCY_STOP}: text typed, not sent`,
+      });
+    }
     // Marked as sent before the actual send: if we crash mid-send we must not
     // resend on resume, we ask the manager.
     this.store.updateMessage(message.id, 'sent', null);
     try {
       await this.withRetry(() => this.recoverOnError(adapter, () => adapter.send()));
     } catch (error) {
-      this.store.updateMessage(message.id, 'failed', null);
+      // A rate limit means the site refused the message: it is still a draft,
+      // so the queue can retry it without a new approval. Anything else is a
+      // send that may or may not have gone out, so it needs the manager.
+      this.store.updateMessage(message.id, error instanceof RateLimitedError ? 'draft' : 'failed', null);
       throw error;
     }
 
-    this.audit.record('MessageSent', {
-      taskId: task.id,
-      correlationId: task.correlationId,
-      toId: step.toAdapterId,
-      contentHash,
-    });
-    this.store.appendEvent({
-      taskId: task.id,
-      type: 'MessageSent',
-      payload: { toId: step.toAdapterId, contentHash },
-    });
-    this.events?.emitEvent('MessageSent', {
+    this.emit(task, step.index, 'MessageSent', {
       taskId: task.id,
       toId: step.toAdapterId,
       contentHash,
@@ -446,23 +481,14 @@ export class Orchestrator implements WorkflowEngine {
 
     const reply = await this.tryReadReply(adapter, body);
     if (reply === null) {
-      this.pause(task, `no reply from '${adapter.id}' within timeout`);
-      return { reply: '', sent: true, paused: true };
+      return this.pauseHop(task, step.index, {
+        kind: 'WAITING_FOR_USER',
+        reason: `no reply from '${adapter.id}' within timeout`,
+      });
     }
 
     this.store.updateMessage(message.id, 'received', reply);
-    this.audit.record('ReplyReceived', {
-      taskId: task.id,
-      correlationId: task.correlationId,
-      fromId: step.toAdapterId,
-      length: reply.length,
-    });
-    this.store.appendEvent({
-      taskId: task.id,
-      type: 'ReplyReceived',
-      payload: { fromId: step.toAdapterId, length: reply.length },
-    });
-    this.events?.emitEvent('ReplyReceived', {
+    this.emit(task, step.index, 'ReplyReceived', {
       taskId: task.id,
       fromId: step.toAdapterId,
       length: reply.length,
@@ -483,9 +509,12 @@ export class Orchestrator implements WorkflowEngine {
     const notReady = capability.features.ready !== true;
     if (failed.length > 0 || notReady) {
       const names = failed.map((check) => check.name).join(', ');
+      const missing = capability.metadata?.missingLocators ?? [];
+      const drift = missing.length > 0 ? `; missing locators: ${missing.join(', ')}` : '';
       throw new AdapterDegradedError(
         `Capability check failed for '${adapter.id}' (${capability.domVersion ?? 'unknown dom'})` +
-          (names ? `: ${names}` : ''),
+          (names ? `: ${names}` : '') +
+          drift,
         adapter.id,
         capability.domVersion,
       );
@@ -498,7 +527,12 @@ export class Orchestrator implements WorkflowEngine {
         adapter.readLastReply({ timeoutMs: this.readReplyTimeoutMs, sentText }),
       );
     } catch (error) {
-      // Standard errors (degraded page, rate limit, human needed) must reach run().
+      // A transient failure after the send means "no reply yet": the task pauses
+      // and the manager decides. It is never a reason to send again.
+      if (error instanceof TransientError) {
+        return null;
+      }
+      // Other standard errors (degraded page, rate limit, human needed) must reach run().
       if (error instanceof NovaError) {
         throw error;
       }
@@ -580,45 +614,89 @@ export class Orchestrator implements WorkflowEngine {
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 
-  private transition(task: Task, to: TaskState): void {
-    assertTransition(task.state, to);
-    this.store.setTaskState(task.id, to);
-    task.state = to;
-  }
+  // ------------------------------------------------------ state and events
 
-  private pause(task: Task, reason: string): void {
-    this.transition(task, 'WAITING_FOR_USER');
-    this.audit.record('TaskWaitingForUser', {
+  /** Every envelope field, so no event can leave without its task and correlation. */
+  private envelope(task: Pick<Task, 'id' | 'correlationId'>, step: number | null): EventEnvelope {
+    return {
+      v: EVENT_PAYLOAD_VERSION,
       taskId: task.id,
       correlationId: task.correlationId,
-      reason,
+      step,
+    };
+  }
+
+  /**
+   * One relay event: audit trail, stored task event, then the live bus.
+   * Same order as before (audit, store, bus), now with the v1 envelope.
+   */
+  private emit<K extends NovaEventName>(
+    task: Task,
+    step: number | null,
+    name: K,
+    payload: NovaEventMap[K],
+  ): void {
+    this.audit.record(name as AuditEventType, {
+      taskId: task.id,
+      correlationId: task.correlationId,
+      ...(payload as Record<string, unknown>),
     });
+    const full = { ...payload, ...this.envelope(task, step) } as NovaEventPayload<K>;
+    this.store.appendEvent({ taskId: task.id, type: name, payload: full as unknown as Record<string, unknown> });
+    this.events?.emitEvent(name, full);
+  }
+
+  /** Task events that are not part of the relay event set (state, queue, notices, approvals). Stored, not bus-emitted. */
+  note(task: Task, step: number | null, type: AuditEventType, payload: Record<string, unknown>): void {
     this.store.appendEvent({
       taskId: task.id,
-      type: 'TaskWaitingForUser',
-      payload: { reason },
+      type,
+      payload: { ...payload, ...this.envelope(task, step) },
     });
-    this.events?.emitEvent('TaskWaitingForUser', { taskId: task.id, reason });
-    this.notify('warn', `Nova is waiting for you: ${reason}`);
+  }
+
+  private transition(task: Task, to: TaskState, error: string | null = null): void {
+    const from = task.state;
+    assertTransition(from, to);
+    this.store.setTaskState(task.id, to, error);
+    task.state = to;
+    task.error = error;
+    this.note(task, null, 'TaskStateChanged', { from, to });
+  }
+
+  private pauseHop(task: Task, step: number, info: PauseInfo): HopOutcome {
+    this.pause(task, step, info);
+    return { reply: '', sent: false, paused: true, pause: info };
+  }
+
+  private pauseAndReturn(
+    task: Task,
+    hops: number,
+    sent: number,
+    skipped: number,
+    info: PauseInfo,
+  ): RunResult {
+    this.pause(task, null, info);
+    return this.result(task, hops, sent, skipped, null, info);
+  }
+
+  private pause(task: Task, step: number | null, info: PauseInfo): void {
+    this.transition(task, 'WAITING_FOR_USER');
+    this.emit(task, step, 'TaskWaitingForUser', {
+      taskId: task.id,
+      reason: info.reason,
+      kind: info.kind,
+      ...(info.retryAfterMs !== undefined ? { retryAfterMs: info.retryAfterMs } : {}),
+    });
   }
 
   private fail(task: Task, message: string): void {
     if (!isTerminal(task.state)) {
-      this.transition(task, 'FAILED');
+      this.transition(task, 'FAILED', message);
+    } else {
+      this.store.setTaskState(task.id, 'FAILED', message);
     }
-    this.store.setTaskState(task.id, 'FAILED', message);
-    this.audit.record('TaskFailed', {
-      taskId: task.id,
-      correlationId: task.correlationId,
-      error: message,
-    });
-    this.store.appendEvent({
-      taskId: task.id,
-      type: 'TaskFailed',
-      payload: { error: message },
-    });
-    this.events?.emitEvent('TaskFailed', { taskId: task.id, error: message });
-    this.notify('error', `Nova task failed: ${message}`);
+    this.emit(task, null, 'TaskFailed', { taskId: task.id, error: message });
   }
 
   private result(
@@ -627,7 +705,8 @@ export class Orchestrator implements WorkflowEngine {
     sent: number,
     skipped: number,
     error: string | null,
+    pause: PauseInfo | null,
   ): RunResult {
-    return { taskId: task.id, state: task.state, hops, sent, skipped, error };
+    return { taskId: task.id, state: task.state, hops, sent, skipped, error, pause };
   }
 }

@@ -6,8 +6,26 @@
  * manager, or stop the loop.
  */
 
+/**
+ * Error code constants (open item 15). Stored in logs and events, so the
+ * values never change once shipped; add new codes, do not rename old ones.
+ */
+export const ERROR_CODES = {
+  ADAPTER_DEGRADED: 'ADAPTER_DEGRADED',
+  RATE_LIMITED: 'RATE_LIMITED',
+  HUMAN_INTERVENTION_REQUIRED: 'HUMAN_INTERVENTION_REQUIRED',
+  /** A send needs the manager's explicit approval (send or resend). */
+  HUMAN_APPROVAL_REQUIRED: 'HUMAN_APPROVAL_REQUIRED',
+  /** A stop was requested: nothing is sent until the manager clears it. */
+  EMERGENCY_STOP: 'EMERGENCY_STOP',
+  TRANSIENT: 'TRANSIENT',
+  SESSION_GUARD: 'SESSION_GUARD',
+} as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
+
 export abstract class NovaError extends Error {
-  abstract readonly code: string;
+  abstract readonly code: ErrorCode;
 
   constructor(message: string, readonly adapterId?: string) {
     super(message);
@@ -17,7 +35,7 @@ export abstract class NovaError extends Error {
 
 /** The site changed or broke (DOM, page, connection). The loop stops; retrying blindly is pointless. */
 export class AdapterDegradedError extends NovaError {
-  readonly code = 'ADAPTER_DEGRADED';
+  readonly code = ERROR_CODES.ADAPTER_DEGRADED;
 
   constructor(message: string, adapterId?: string, readonly domVersion?: string | null) {
     super(message, adapterId);
@@ -26,7 +44,7 @@ export class AdapterDegradedError extends NovaError {
 
 /** The site asked us to slow down. Retried with backoff; if it keeps happening the task waits. */
 export class RateLimitedError extends NovaError {
-  readonly code = 'RATE_LIMITED';
+  readonly code = ERROR_CODES.RATE_LIMITED;
 
   constructor(message: string, adapterId?: string, readonly retryAfterMs?: number) {
     super(message, adapterId);
@@ -35,7 +53,7 @@ export class RateLimitedError extends NovaError {
 
 /** Only a person can continue (login, captcha, unexpected dialog). The task waits for the manager. */
 export class HumanInterventionRequiredError extends NovaError {
-  readonly code = 'HUMAN_INTERVENTION_REQUIRED';
+  readonly code = ERROR_CODES.HUMAN_INTERVENTION_REQUIRED;
 
   constructor(message: string, adapterId?: string) {
     super(message, adapterId);
@@ -52,7 +70,7 @@ export function isNovaError(error: unknown): error is NovaError {
  * never retried, because nothing tells us whether a send already happened.
  */
 export class TransientError extends NovaError {
-  readonly code = 'TRANSIENT';
+  readonly code = ERROR_CODES.TRANSIENT;
 }
 
 /**
@@ -60,7 +78,7 @@ export class TransientError extends NovaError {
  * touches cookies or storage, a tab outside the allowlist). Never retried.
  */
 export class SessionGuardError extends NovaError {
-  readonly code = 'SESSION_GUARD';
+  readonly code = ERROR_CODES.SESSION_GUARD;
 }
 
 /**

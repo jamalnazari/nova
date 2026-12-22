@@ -13,7 +13,8 @@
     "test": "npm run build && node --test \"dist/tests/*.test.js\"",
     "demo": "npm run build && node dist/src/cli.js",
     "clean": "rm -rf dist data",
-    "browser-demo": "npm run build && node dist/src/browser/demo.js"
+    "browser-demo": "npm run build && node dist/src/browser/demo.js",
+    "ops": "npm run build && node dist/src/ops.js"
   },
   "devDependencies": {
     "@types/jsdom": "^21.1.7",

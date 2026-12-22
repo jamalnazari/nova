@@ -12,6 +12,27 @@ import type {
   TaskState,
 } from './contracts.js';
 
+/** Queue position of a task: queued (waiting its turn), running (holds leases), parked (waiting for the manager or a timer), done. */
+export type QueueStatus = 'queued' | 'running' | 'parked' | 'done';
+
+export interface QueueRow {
+  seq: number;
+  taskId: string;
+  status: QueueStatus;
+  runAfter: string | null;
+  owner: string | null;
+  leaseUntil: string | null;
+  enqueuedAt: string;
+  updatedAt: string;
+}
+
+export interface LeaseRow {
+  adapterId: string;
+  taskId: string;
+  owner: string;
+  leaseUntil: string;
+}
+
 /**
  * Local state store.
  *
@@ -102,6 +123,43 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_audit_task ON audit_log (task_id);
 CREATE INDEX IF NOT EXISTS idx_messages_task ON messages (task_id);
+
+-- Commit 5 (additive only: new tables, nothing existing is altered).
+-- Turn order: seq is the FIFO position; a task appears once.
+CREATE TABLE IF NOT EXISTS task_queue (
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id      TEXT NOT NULL UNIQUE REFERENCES tasks (id),
+  status       TEXT NOT NULL,
+  run_after    TEXT,
+  owner        TEXT,
+  lease_until  TEXT,
+  enqueued_at  TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
+);
+
+-- One lease per adapter: two tasks never write to the same site at once.
+CREATE TABLE IF NOT EXISTS adapter_leases (
+  adapter_id   TEXT PRIMARY KEY,
+  task_id      TEXT NOT NULL REFERENCES tasks (id),
+  owner        TEXT NOT NULL,
+  lease_until  TEXT NOT NULL
+);
+
+-- Process-wide switches. Only 'emergency_stop' is used (Commit 5): when set,
+-- no message is written or sent until the manager clears it.
+CREATE TABLE IF NOT EXISTS control (
+  key          TEXT PRIMARY KEY,
+  value        TEXT NOT NULL,
+  set_at       TEXT NOT NULL
+);
+
+-- Explicit manager approval to send a failed message again. Used once.
+CREATE TABLE IF NOT EXISTS resend_approvals (
+  message_id   TEXT PRIMARY KEY REFERENCES messages (id),
+  approved_at  TEXT NOT NULL,
+  approved_by  TEXT NOT NULL,
+  used_at      TEXT
+);
 `;
 
 export class Store {
@@ -234,6 +292,14 @@ export class Store {
     return row ? mapTask(row) : null;
   }
 
+  /** Newest tasks first, for the status report. */
+  listTasks(limit: number): Task[] {
+    const rows = this.db
+      .prepare('SELECT * FROM tasks ORDER BY updated_at DESC, rowid DESC LIMIT ?')
+      .all(limit) as Record<string, unknown>[];
+    return rows.map(mapTask);
+  }
+
   getTaskByCorrelationId(correlationId: string): Task | null {
     const row = this.db
       .prepare(
@@ -270,6 +336,31 @@ export class Store {
     this.db
       .prepare('UPDATE tasks SET state = ?, error = ?, updated_at = ? WHERE id = ?')
       .run(state, error, new Date().toISOString(), id);
+  }
+
+  /** The active emergency stop, or null. Read by every process before a send. */
+  emergencyStop(): { by: string; reason: string; at: string } | null {
+    const row = this.db.prepare("SELECT value, set_at FROM control WHERE key = 'emergency_stop'").get() as
+      | { value: string; set_at: string }
+      | undefined;
+    if (!row) {
+      return null;
+    }
+    const parsed = JSON.parse(row.value) as { by: string; reason: string };
+    return { by: parsed.by, reason: parsed.reason, at: row.set_at };
+  }
+
+  /** Sets the stop flag. Returns false when it was already set (the first stop keeps its record). */
+  setEmergencyStop(by: string, reason: string, now: string): boolean {
+    const result = this.db
+      .prepare("INSERT OR IGNORE INTO control (key, value, set_at) VALUES ('emergency_stop', ?, ?)")
+      .run(JSON.stringify({ by, reason }), now);
+    return Number(result.changes) === 1;
+  }
+
+  clearEmergencyStop(): boolean {
+    const result = this.db.prepare("DELETE FROM control WHERE key = 'emergency_stop'").run();
+    return Number(result.changes) === 1;
   }
 
   setTaskProgress(id: string, currentStep: number): void {
@@ -419,6 +510,146 @@ export class Store {
     }));
   }
 
+  // ---------------------------------------------------------------- queue
+
+  queueInsert(taskId: string, now: string): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO task_queue (task_id, status, run_after, owner, lease_until, enqueued_at, updated_at)
+         VALUES (?, 'queued', NULL, NULL, NULL, ?, ?)`,
+      )
+      .run(taskId, now, now);
+    return Number(result.changes) > 0;
+  }
+
+  queueGet(taskId: string): QueueRow | null {
+    const row = this.db.prepare('SELECT * FROM task_queue WHERE task_id = ?').get(taskId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? mapQueue(row) : null;
+  }
+
+  queueList(status?: QueueStatus): QueueRow[] {
+    const rows = (
+      status
+        ? this.db.prepare('SELECT * FROM task_queue WHERE status = ? ORDER BY seq ASC').all(status)
+        : this.db.prepare('SELECT * FROM task_queue ORDER BY seq ASC').all()
+    ) as Record<string, unknown>[];
+    return rows.map(mapQueue);
+  }
+
+  queueUpdate(
+    taskId: string,
+    fields: { status: QueueStatus; runAfter: string | null; owner: string | null; leaseUntil: string | null },
+    now: string,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE task_queue SET status = ?, run_after = ?, owner = ?, lease_until = ?, updated_at = ?
+         WHERE task_id = ?`,
+      )
+      .run(fields.status, fields.runAfter, fields.owner, fields.leaseUntil, now, taskId);
+  }
+
+  leaseGet(adapterId: string): LeaseRow | null {
+    const row = this.db.prepare('SELECT * FROM adapter_leases WHERE adapter_id = ?').get(adapterId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? mapLease(row) : null;
+  }
+
+  leaseInsert(lease: LeaseRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO adapter_leases (adapter_id, task_id, owner, lease_until) VALUES (?, ?, ?, ?)`,
+      )
+      .run(lease.adapterId, lease.taskId, lease.owner, lease.leaseUntil);
+  }
+
+  /** Removes every lease a task holds. Returns how many were removed. */
+  leaseReleaseForTask(taskId: string): number {
+    const result = this.db.prepare('DELETE FROM adapter_leases WHERE task_id = ?').run(taskId);
+    return Number(result.changes);
+  }
+
+  /** Removes leases whose time ran out (the owner crashed or stalled). */
+  leaseDeleteExpired(now: string): LeaseRow[] {
+    const rows = this.db
+      .prepare('SELECT * FROM adapter_leases WHERE lease_until <= ?')
+      .all(now) as Record<string, unknown>[];
+    this.db.prepare('DELETE FROM adapter_leases WHERE lease_until <= ?').run(now);
+    return rows.map(mapLease);
+  }
+
+  leaseList(): LeaseRow[] {
+    const rows = this.db.prepare('SELECT * FROM adapter_leases ORDER BY adapter_id').all() as Record<
+      string,
+      unknown
+    >[];
+    return rows.map(mapLease);
+  }
+
+  // ------------------------------------------------------ resend approvals
+
+  /**
+   * Records a manager's approval to send a failed message again. At most one
+   * unused approval per message; an approval that was already used can be
+   * renewed (the message may fail again later). Returns false when an unused
+   * approval already exists.
+   */
+  resendApprove(messageId: string, approvedBy: string, now: string): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT INTO resend_approvals (message_id, approved_at, approved_by, used_at)
+         VALUES (?, ?, ?, NULL)
+         ON CONFLICT (message_id) DO UPDATE SET
+           approved_at = excluded.approved_at,
+           approved_by = excluded.approved_by,
+           used_at = NULL
+         WHERE resend_approvals.used_at IS NOT NULL`,
+      )
+      .run(messageId, now, approvedBy);
+    return Number(result.changes) > 0;
+  }
+
+  getMessage(id: string): Message | null {
+    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? mapMessage(row) : null;
+  }
+
+  /** Every queue row, with its task's state, for status reports. */
+  queueSnapshot(): { queue: QueueRow; state: TaskState }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT q.*, t.state AS task_state FROM task_queue q JOIN tasks t ON t.id = q.task_id
+         ORDER BY q.seq ASC`,
+      )
+      .all() as Record<string, unknown>[];
+    return rows.map((row) => ({ queue: mapQueue(row), state: String(row.task_state) as TaskState }));
+  }
+
+  /** Consumes an unused approval atomically. Returns true only for the first caller. */
+  resendConsume(messageId: string, now: string): boolean {
+    const result = this.db
+      .prepare(
+        'UPDATE resend_approvals SET used_at = ? WHERE message_id = ? AND used_at IS NULL',
+      )
+      .run(now, messageId);
+    return Number(result.changes) > 0;
+  }
+
+  resendApprovalFor(messageId: string): { approvedAt: string; usedAt: string | null } | null {
+    const row = this.db
+      .prepare('SELECT approved_at, used_at FROM resend_approvals WHERE message_id = ?')
+      .get(messageId) as { approved_at?: string; used_at?: string | null } | undefined;
+    if (!row) {
+      return null;
+    }
+    return { approvedAt: String(row.approved_at), usedAt: row.used_at ?? null };
+  }
+
   // ----------------------------------------------------------------- audit
 
   appendAudit(entry: AuditInput): void {
@@ -482,6 +713,28 @@ function mapTask(row: Record<string, unknown>): Task {
     error: row.error === null ? null : String(row.error),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
+  };
+}
+
+function mapQueue(row: Record<string, unknown>): QueueRow {
+  return {
+    seq: Number(row.seq),
+    taskId: String(row.task_id),
+    status: String(row.status) as QueueStatus,
+    runAfter: row.run_after === null ? null : String(row.run_after),
+    owner: row.owner === null ? null : String(row.owner),
+    leaseUntil: row.lease_until === null ? null : String(row.lease_until),
+    enqueuedAt: String(row.enqueued_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapLease(row: Record<string, unknown>): LeaseRow {
+  return {
+    adapterId: String(row.adapter_id),
+    taskId: String(row.task_id),
+    owner: String(row.owner),
+    leaseUntil: String(row.lease_until),
   };
 }
 

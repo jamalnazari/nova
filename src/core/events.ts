@@ -32,7 +32,12 @@ export interface NovaEventMap {
   ReplyReceived: { taskId: string; fromId: string; length: number };
   RouteCompleted: { taskId: string; hops: number };
   MessageSkipped: { taskId: string; toId: string; contentHash: string; reason: string };
-  TaskWaitingForUser: { taskId: string; reason: string };
+  TaskWaitingForUser: {
+    taskId: string;
+    reason: string;
+    kind?: 'WAITING_FOR_USER' | 'RATE_LIMITED' | 'HUMAN_APPROVAL_REQUIRED';
+    retryAfterMs?: number;
+  };
   TaskCompleted: { taskId: string };
   TaskFailed: { taskId: string; error: string };
 }
@@ -53,8 +58,28 @@ export const NOVA_EVENT_NAMES: readonly NovaEventName[] = [
   'TaskFailed',
 ];
 
+/**
+ * Version of the event payload envelope (open item 14). Bump it when the
+ * envelope changes; never reuse a number.
+ */
+export const EVENT_PAYLOAD_VERSION = 1 as const;
+
+/**
+ * Every event carries the same envelope, so a log line can be tied to its
+ * task, its correlation and its hop without reading the rest of the payload.
+ * `step` is the route index (0-based) or null for task-level events.
+ */
+export interface EventEnvelope {
+  v: typeof EVENT_PAYLOAD_VERSION;
+  taskId: string;
+  correlationId: string;
+  step: number | null;
+}
+
+export type NovaEventPayload<K extends NovaEventName> = NovaEventMap[K] & EventEnvelope;
+
 export class NovaEventBus extends EventEmitter {
-  emitEvent<K extends NovaEventName>(name: K, payload: NovaEventMap[K]): void {
+  emitEvent<K extends NovaEventName>(name: K, payload: NovaEventPayload<K>): void {
     this.emit(name, payload);
   }
 }

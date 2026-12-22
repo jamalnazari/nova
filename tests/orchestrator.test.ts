@@ -199,7 +199,7 @@ test('a transient failure is retried', async () => {
   }
 });
 
-test('a failed hop does not repeat the hops that already succeeded', async () => {
+test('a hop this process cannot run waits, and a process with the adapter resumes without repeating hops', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'nova-orch-'));
   const dbPath = join(dir, 'nova.db');
   const gemini = new MockSiteAdapter({ id: 'gemini', replies: ['gemini reply'] });
@@ -214,8 +214,9 @@ test('a failed hop does not repeat the hops that already succeeded', async () =>
       retryDelayMs: 0,
     });
     const task = await relay(first);
-    const failed = await first.run(task.id);
-    assert.equal(failed.state, 'FAILED');
+    const waiting = await first.run(task.id);
+    assert.equal(waiting.state, 'WAITING_FOR_USER');
+    assert.match(waiting.pause?.reason ?? '', /not registered in this process/);
     assert.equal(gemini.countCalls('send'), 1);
     firstStore.close();
 
@@ -233,9 +234,8 @@ test('a failed hop does not repeat the hops that already succeeded', async () =>
       retryDelayMs: 0,
     });
 
-    const attempt = await second.retry(task.id);
-    assert.equal(attempt.attempt, 2);
-    const result = await second.run(attempt.id);
+    // Same task, same correlation id: resumed, not a new attempt.
+    const result = await second.run(task.id);
 
     assert.equal(result.state, 'COMPLETED');
     assert.ok(seen.includes('MessageSkipped'));
@@ -608,9 +608,10 @@ test('the full relay emits the canonical event order', async () => {
       'RouteCompleted',
       'TaskCompleted',
     ]);
-    // The stored log follows the same order.
+    // The stored log follows the same order. Commit 5 adds TaskStateChanged rows
+    // (for the timeline); they are not part of the relay event set, so they are skipped here.
     const stored = store.listEvents(task.id).map((event) => event.type);
-    assert.deepEqual(stored.filter((type) => type !== 'TaskCreated'), [
+    assert.deepEqual(stored.filter((type) => type !== 'TaskCreated' && type !== 'TaskStateChanged'), [
       'MessageQueued',
       'AdapterReady',
       'MessageSent',
@@ -620,6 +621,7 @@ test('the full relay emits the canonical event order', async () => {
       'MessageSent',
       'ReplyReceived',
       'RouteCompleted',
+      'TaskCompleted', // stored from Commit 5 on, so the timeline shows the end of the task
     ]);
   } finally {
     store.close();
