@@ -15,7 +15,8 @@
     "clean": "rm -rf dist data",
     "browser-demo": "npm run build && node dist/src/browser/demo.js",
     "ops": "npm run build && node dist/src/ops.js",
-    "live-check": "npm run build && node dist/src/browser/live-check.js"
+    "live-check": "npm run build && node dist/src/browser/live-check.js",
+    "dashboard": "npm run build && node dist/src/dashboard/main.js"
   },
   "devDependencies": {
     "@types/jsdom": "^21.1.7",
