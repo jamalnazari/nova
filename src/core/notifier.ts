@@ -22,8 +22,37 @@ export interface Notice {
   retryAt: string | null;
 }
 
+/**
+ * What the manager should do about a stop (Commit 6):
+ *  - resume: check the chat, then resume the task
+ *  - approve-send: a send needs approval; resume asks again when the task runs
+ *  - wait-retry: nothing to do; the queue retries at retryAt
+ */
+export type NoticeAction = 'resume' | 'approve-send' | 'wait-retry';
+
+/** A notice as sinks receive it. Versioned, with the action and the command to run. */
+export interface StructuredNotice extends Notice {
+  v: 1;
+  action: NoticeAction;
+  /** The ops command that acts on it, or null when nothing is needed. */
+  command: string | null;
+}
+
+export const NOTICE_PAYLOAD_VERSION = 1 as const;
+
+export function describeNotice(notice: Notice): { action: NoticeAction; command: string | null } {
+  switch (notice.kind) {
+    case 'WAITING_FOR_USER':
+      return { action: 'resume', command: `ops resume ${notice.taskId}` };
+    case 'HUMAN_APPROVAL_REQUIRED':
+      return { action: 'approve-send', command: `ops resume ${notice.taskId}` };
+    case 'RATE_LIMITED':
+      return { action: 'wait-retry', command: null };
+  }
+}
+
 export interface NoticeSink {
-  deliver(notice: Notice): void;
+  deliver(notice: StructuredNotice): void;
 }
 
 export class Notifier {
@@ -41,14 +70,22 @@ export class Notifier {
       return false;
     }
     this.open.set(notice.taskId, key);
+    const structured: StructuredNotice = { v: NOTICE_PAYLOAD_VERSION, ...describeNotice(notice), ...notice };
     this.store.appendEvent({
       taskId: notice.taskId,
       type: 'NoticeSent',
-      payload: { kind: notice.kind, reason: notice.reason, retryAt: notice.retryAt },
+      payload: {
+        v: NOTICE_PAYLOAD_VERSION,
+        kind: notice.kind,
+        reason: notice.reason,
+        retryAt: notice.retryAt,
+        action: structured.action,
+        command: structured.command,
+      },
     });
     for (const sink of this.sinks) {
       try {
-        sink.deliver(notice);
+        sink.deliver(structured);
       } catch {
         // A broken sink must never stop the queue; the stored notice remains.
       }
@@ -63,17 +100,18 @@ export class Notifier {
 
 /** Keeps notices in memory (tests and the ops report). */
 export class MemoryNoticeSink implements NoticeSink {
-  readonly notices: Notice[] = [];
+  readonly notices: StructuredNotice[] = [];
 
-  deliver(notice: Notice): void {
+  deliver(notice: StructuredNotice): void {
     this.notices.push(notice);
   }
 }
 
 /** Prints one line per notice. The reason never contains message text. */
 export class ConsoleNoticeSink implements NoticeSink {
-  deliver(notice: Notice): void {
+  deliver(notice: StructuredNotice): void {
     const retry = notice.retryAt ? ` retry at ${notice.retryAt}` : '';
-    console.log(`[nova:${notice.kind}] task ${notice.taskId}: ${notice.reason}${retry}`);
+    const next = notice.command ? ` -> ${notice.command}` : '';
+    console.log(`[nova:${notice.kind}] task ${notice.taskId}: ${notice.reason}${retry} (${notice.action})${next}`);
   }
 }

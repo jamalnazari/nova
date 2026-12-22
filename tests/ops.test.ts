@@ -19,22 +19,22 @@ function collector(): { io: OpsIo; out: string[]; err: string[] } {
 }
 
 test('ops knows exactly the adapters this build can run', () => {
-  assert.deepEqual([...KNOWN_ADAPTER_IDS], ['chatgpt']);
+  assert.deepEqual([...KNOWN_ADAPTER_IDS], ['chatgpt', 'gemini', 'arena']);
 });
 
 test('ops: resume refuses a route with an adapter this build does not know, and leaves the task parked', async () => {
-  const gemini = new MockSiteAdapter({ id: 'gemini', replies: ['plan'] });
-  const h = makeHarness({ adapters: [gemini] });
+  const unknown = new MockSiteAdapter({ id: 'claude', replies: ['plan'] });
+  const h = makeHarness({ adapters: [unknown] });
   try {
-    h.approval.deny.add('gemini');
-    const task = await h.router.submit([{ toAdapterId: 'gemini', body: `${SECRET} plan` }], { correlationId: 'ops-unknown' });
+    h.approval.deny.add('claude');
+    const task = await h.router.submit([{ toAdapterId: 'claude', body: `${SECRET} plan` }], { correlationId: 'ops-unknown' });
     await h.router.pumpOnce();
     assert.equal(h.store.getTask(task.id)?.state, 'WAITING_FOR_USER');
 
     const c = collector();
     const code = runOpsCommand(h.store, ['resume', task.id], c.io);
     assert.equal(code, 1);
-    assert.match(c.err.join('\n'), /unknown adapter 'gemini'/);
+    assert.match(c.err.join('\n'), /unknown adapter 'claude'/);
     assert.equal(h.store.queueGet(task.id)?.status, 'parked', 'not queued');
   } finally {
     h.cleanup();
@@ -109,3 +109,25 @@ test('ops: usage errors, approve-resend guard, unknown ids', async () => {
     h.cleanup();
   }
 });
+
+test('ops metrics prints counts as JSON and refuses a bad --since', async () => {
+  const chatgpt = new MockSiteAdapter({ id: 'chatgpt', replies: ['x'] });
+  const h = makeHarness({ adapters: [chatgpt] });
+  try {
+    await h.router.submit([{ toAdapterId: 'chatgpt', body: `${SECRET} hi` }], { correlationId: 'ops-metrics' });
+    await h.router.pumpOnce();
+
+    const c = collector();
+    assert.equal(runOpsCommand(h.store, ['metrics'], c.io), 0);
+    const parsed = JSON.parse(c.out.join('\n')) as { schema: string; tasks: Record<string, number> };
+    assert.equal(parsed.schema, 'nova.metrics/1');
+    assert.equal(parsed.tasks.COMPLETED, 1);
+    assert.equal(c.out.join('\n').includes(SECRET), false);
+
+    const bad = collector();
+    assert.equal(runOpsCommand(h.store, ['metrics', '--since', 'yesterday'], bad.io), 2);
+  } finally {
+    h.cleanup();
+  }
+});
+

@@ -1,5 +1,6 @@
 import { AuditTrail } from './core/audit.js';
 import { ConsoleNoticeSink, Notifier } from './core/notifier.js';
+import { buildMetrics } from './core/metrics.js';
 import { Orchestrator } from './core/orchestrator.js';
 import { Router } from './core/router.js';
 import type { Store } from './core/store.js';
@@ -21,6 +22,7 @@ import { KNOWN_ADAPTER_IDS } from './adapters/known-adapters.js';
  *   approve-resend <messageId> --yes [--by]  allow one more send of a failed message
  *   stop [--by <name>] [--reason <text>]     emergency stop: nothing is sent until cleared
  *   clear-stop [--by <name>]                 lift the emergency stop
+ *   metrics [--since <ISO time>]             counts of events, messages and tasks (JSON)
  *
  * Message text is never printed: reports show ids, states and reasons only.
  */
@@ -39,6 +41,7 @@ export const usage = [
   '  ops approve-resend <messageId> --yes [--by <name>]',
   '  ops stop [--by <name>] [--reason <text>]',
   '  ops clear-stop [--by <name>]',
+  '  ops metrics [--since <ISO time>]',
 ].join('\n');
 
 function flag(args: string[], name: string): string | undefined {
@@ -146,6 +149,15 @@ export function runOpsCommand(store: Store, argv: string[], io: OpsIo): number {
       const reason = flag(args, '--reason') ?? 'manual stop';
       const started = router.emergencyStop(by, reason);
       io.out(started ? 'emergency stop is active; nothing is sent until clear-stop' : 'emergency stop was already active');
+      return 0;
+    }
+    case 'metrics': {
+      const since = flag(args, '--since') ?? null;
+      if (since !== null && Number.isNaN(Date.parse(since))) {
+        io.err(`--since needs an ISO time, got: ${since}`);
+        return 2;
+      }
+      io.out(JSON.stringify(buildMetrics(store, since), null, 2));
       return 0;
     }
     case 'clear-stop': {

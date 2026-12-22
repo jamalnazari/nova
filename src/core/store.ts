@@ -338,6 +338,42 @@ export class Store {
       .run(state, error, new Date().toISOString(), id);
   }
 
+  // ------------------------------------------------------- counts (reports)
+
+  /** Tasks per state. Counts only, for health and metrics reports. */
+  countTasksByState(): Record<string, number> {
+    const rows = this.db.prepare('SELECT state, COUNT(*) AS n FROM tasks GROUP BY state').all() as {
+      state: string;
+      n: number;
+    }[];
+    return Object.fromEntries(rows.map((row) => [row.state, Number(row.n)]));
+  }
+
+  /** Queue entries per status. */
+  countQueueByStatus(): Record<string, number> {
+    const rows = this.db.prepare('SELECT status, COUNT(*) AS n FROM task_queue GROUP BY status').all() as {
+      status: string;
+      n: number;
+    }[];
+    return Object.fromEntries(rows.map((row) => [row.status, Number(row.n)]));
+  }
+
+  /** Events per type, optionally from a time on (ISO string). */
+  countEventsByType(sinceIso: string | null): Record<string, number> {
+    const rows = this.db
+      .prepare('SELECT type, COUNT(*) AS n FROM task_events WHERE (? IS NULL OR at >= ?) GROUP BY type')
+      .all(sinceIso, sinceIso) as { type: string; n: number }[];
+    return Object.fromEntries(rows.map((row) => [row.type, Number(row.n)]));
+  }
+
+  /** Messages per target adapter and status. */
+  countMessagesByAdapterAndStatus(): { toId: string; status: string; count: number }[] {
+    const rows = this.db
+      .prepare('SELECT to_id AS toId, status, COUNT(*) AS n FROM messages GROUP BY to_id, status ORDER BY to_id, status')
+      .all() as { toId: string; status: string; n: number }[];
+    return rows.map((row) => ({ toId: row.toId, status: row.status, count: Number(row.n) }));
+  }
+
   /** The active emergency stop, or null. Read by every process before a send. */
   emergencyStop(): { by: string; reason: string; at: string } | null {
     const row = this.db.prepare("SELECT value, set_at FROM control WHERE key = 'emergency_stop'").get() as
