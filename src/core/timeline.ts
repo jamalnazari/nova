@@ -77,6 +77,16 @@ function summarize(type: string, p: Record<string, unknown>): string {
       return `send approved for message ${text(p, 'messageId')} by ${text(p, 'approvedBy')}`;
     case 'SendUsed':
       return `send approval used for message ${text(p, 'messageId')}`;
+    case 'SendRequested':
+      return `send request for ${text(p, 'adapterId')} (message ${text(p, 'messageId')})`;
+    case 'SendRequestApproved':
+      return `send request approved by ${text(p, 'by')} (single use)`;
+    case 'SendRequestRejected':
+      return `send request rejected by ${text(p, 'by')}`;
+    case 'SendRequestConsumed':
+      return `send request used for ${text(p, 'adapterId')}`;
+    case 'SendRequestExpired':
+      return `send request expired for ${text(p, 'adapterId')}`;
     case 'MessageQueued':
       return `-> ${text(p, 'toId')}`;
     case 'AdapterReady':

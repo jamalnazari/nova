@@ -94,6 +94,12 @@ export function dashboardHtml(): string {
   </section>
 
   <section class="wide">
+    <h2>تأیید ارسال پیام‌رسان‌ها (Send Approval)</h2>
+    <div class="muted">هر درخواست برای یک تلاش ارسال است و فقط یک‌بار مصرف می‌شود. فقط درخواست‌های «در انتظار» متن پیش‌نویس را نشان می‌دهند.</div>
+    <div id="send-requests"></div>
+  </section>
+
+  <section class="wide">
     <h2>سلامت و Metrics</h2>
     <div id="health-detail" class="muted"></div>
   </section>
@@ -113,6 +119,14 @@ export function dashboardScript(): string {
     COMPLETED: "کامل شد", FAILED: "ناموفق"
   };
   var selected = null;
+  var REQUEST_FA = {
+    pending: "در انتظار تأیید (Pending Approval)", approved: "تأیید شده، مصرف نشده (Approved, unused)",
+    consumed: "مصرف شده (Consumed)", expired: "منقضی (Expired)", rejected: "رد شده (Rejected)"
+  };
+  var CORE_FA = {
+    "not-requested": "-", pending: "در انتظار تأیید (Pending Approval)",
+    "approved-unused": "تأیید شده، مصرف نشده (Approved, unused)", consumed: "مصرف شده (Consumed)"
+  };
 
   function h(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -215,6 +229,31 @@ export function dashboardScript(): string {
     ]));
   }
 
+  function renderSendRequests(rows, box) {
+    clear(box);
+    if (rows.length === 0) { box.appendChild(h("div", { className: "empty", text: "درخواست تأیید ارسالی ثبت نشده است." })); return; }
+    box.appendChild(h("table", null, [
+      h("thead", null, [h("tr", null, ["زمان", "Adapter", "Task", "وضعیت", "متن پیش‌نویس", "اعتبار تا", ""].map(function (l) { return h("th", { text: l }); }))]),
+      h("tbody", null, rows.map(function (r) {
+        var pending = r.status === "pending";
+        return h("tr", null, [
+          h("td", null, [h("span", { className: "muted ltr", text: r.createdAt.replace("T", " ").slice(0, 19) })]),
+          h("td", null, [h("span", { className: "ltr", text: r.adapterId })]),
+          h("td", null, [h("span", { className: "ltr", text: short(r.taskId) })]),
+          h("td", { text: REQUEST_FA[r.status] || r.status }),
+          h("td", { text: pending && r.preview !== null ? r.preview : "—" }),
+          h("td", null, [h("span", { className: "muted ltr", text: r.expiresAt.replace("T", " ").slice(0, 19) })]),
+          h("td", null, pending ? [
+            button("تأیید این ارسال", "approve-request", { requestId: r.requestId }, ""),
+            button("رد", "reject-request", { requestId: r.requestId }, "danger")
+          ] : [])
+        ]);
+      }))
+    ]));
+  }
+
+  function renderSendRequestsAll(data) { renderSendRequests(data.sendRequests, $("send-requests")); }
+
   function renderHealth(data) {
     var ok = data.health.ok;
     var pill = $("health");
@@ -253,11 +292,16 @@ export function dashboardScript(): string {
       detail.pendingDrafts.forEach(function (d) {
         box.appendChild(h("div", { className: "actions" }, [
           h("span", { className: "ltr", text: "پیام " + short(d.messageId) + " → " + d.toId }),
+          h("span", { className: "muted", text: CORE_FA[d.approval] || d.approval }),
           button("تأیید ارسال این پیش‌نویس", "approve-send", { messageId: d.messageId }, "")
         ]));
       });
       box.appendChild(h("div", { className: "muted", text: "تأیید فقط اجازه می‌دهد. ارسال واقعی وقتی انجام می‌شود که فرایندی که Adapterها را دارد Task را اجرا کند." }));
     }
+    box.appendChild(h("h2", { text: "تأیید ارسال پیام‌رسان" }));
+    var detailRequests = h("div", null, []);
+    box.appendChild(detailRequests);
+    renderSendRequests(detail.sendRequests, detailRequests);
     box.appendChild(h("h2", { text: "Timeline" }));
     if (detail.timeline.length === 0) { box.appendChild(h("div", { className: "empty", text: "رویدادی نیست." })); }
     else {
@@ -286,6 +330,8 @@ export function dashboardScript(): string {
       "retry": "یک تلاش تازه برای این Task شروع شود؟ (پیامی ارسال نمی‌شود)",
       "resume": "این Task در صف قرار گیرد؟ فرایندی که Adapterها را دارد آن را اجرا می‌کند.",
       "approve-send": "این پیش‌نویس برای ارسال تأیید شود؟ تأیید یک‌بار مصرف است.",
+      "approve-request": "این ارسال تأیید شود؟ تأیید یک‌بار مصرف است و فقط برای همین متن و همین پیام اعمال می‌شود.",
+      "reject-request": "این ارسال رد شود؟ پیش‌نویس در editor می‌ماند و چیزی ارسال نمی‌شود.",
       "clear-stop": "توقف اضطراری پاک شود؟ Taskهای منتظر همچنان باید ادامه داده شوند."
     }[action];
     if (!window.confirm(question)) { return; }
@@ -317,6 +363,7 @@ export function dashboardScript(): string {
       renderTasks(data);
       renderQueue(data);
       renderNotices(data);
+      renderSendRequestsAll(data);
       $("refreshed").textContent = "به‌روزرسانی: " + new Date().toLocaleTimeString("fa-IR");
     }).catch(function (error) {
       $("health").className = "pill bad";

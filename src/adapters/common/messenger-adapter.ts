@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { HumanInterventionRequiredError } from '../../core/errors.js';
 import { DomChatAdapter, type DomChatConfig, type DomChatAdapterOptions } from './dom-chat-adapter.js';
 
@@ -33,6 +35,8 @@ export interface SendApprovalRequest {
   adapterId: string;
   /** The draft that would be sent, cut to SEND_PREVIEW_MAX characters. */
   preview: string;
+  /** sha256 (hex) of the full draft text. Binds the approval to this exact text (Commit 14). */
+  draftHash: string;
 }
 
 /**
@@ -100,7 +104,8 @@ export class MessengerAdapter extends DomChatAdapter {
       );
     }
     const preview = draft.length > SEND_PREVIEW_MAX ? `${draft.slice(0, SEND_PREVIEW_MAX - 1)}…` : draft;
-    const approved = await this.sendApproval.requestSendApproval({ adapterId: this.id, preview });
+    const draftHash = createHash('sha256').update(draft).digest('hex');
+    const approved = await this.sendApproval.requestSendApproval({ adapterId: this.id, preview, draftHash });
     if (approved !== true) {
       throw new HumanInterventionRequiredError(
         `The send to ${this.label} was not approved. The draft stays in the editor; nothing was sent.`,

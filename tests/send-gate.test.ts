@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 
 import { ChatGptAdapter } from '../src/adapters/chatgpt/chatgpt-adapter.js';
@@ -21,6 +22,10 @@ import { approvalPort } from './helpers/send-approval.js';
 
 const FAST = { sendEnableMs: 100, sendVerifyMs: 60, recoverMs: 200, pollMs: 5 };
 const LABEL = FIXTURE_CHAT_TITLE;
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
 
 type MessengerCase = { site: FakeSite; make: (port: SendApprovalPort | null) => MessengerAdapter; name: string };
 
@@ -84,7 +89,7 @@ for (const { site, make, name } of CASES) {
     await adapter.writeDraft('hello');
     await adapter.send();
     assert.equal(browser.accepted(site), 1);
-    assert.deepEqual(port.asked, [{ adapterId: adapter.id, preview: 'hello' }]);
+    assert.deepEqual(port.asked, [{ adapterId: adapter.id, preview: 'hello', draftHash: sha256('hello') }]);
 
     await adapter.send();
     assert.equal(browser.accepted(site), 1, 'a second send after success does not click again');
@@ -129,7 +134,8 @@ for (const { site, make, name } of CASES) {
     await adapter.writeDraft('hello there');
     await adapter.send();
     const [request] = port.asked;
-    assert.deepEqual(Object.keys(request as object).sort(), ['adapterId', 'preview']);
+    assert.deepEqual(Object.keys(request as object).sort(), ['adapterId', 'draftHash', 'preview']);
+    assert.equal((request as { draftHash: string }).draftHash, sha256('hello there'), 'the hash is of the full draft');
     assert.equal(JSON.stringify(port.asked).includes(LABEL), false, 'the chat title is not in the prompt');
   });
 

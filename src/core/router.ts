@@ -12,7 +12,8 @@ import type {
 import type { Orchestrator } from './orchestrator.js';
 import type { Notifier } from './notifier.js';
 import { TaskQueue } from './queue.js';
-import type { QueueStatus, Store } from './store.js';
+import type { QueueStatus, SendRequestRecord, Store } from './store.js';
+import { SendRequests } from './send-requests.js';
 
 /**
  * Router (Commit 5): the entry point for tasks.
@@ -78,6 +79,8 @@ export class RouteValidationError extends Error {
 
 export class Router {
   readonly queue: TaskQueue;
+  /** Human approvals of messenger sends (Commit 14). The sending process reads them through the same store. */
+  readonly sendRequests: SendRequests;
   private readonly store: Store;
   private readonly orchestrator: Orchestrator;
   private readonly notifier: Notifier;
@@ -95,6 +98,7 @@ export class Router {
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
     this.now = options.now ?? (() => new Date());
     this.queue = new TaskQueue(this.store);
+    this.sendRequests = new SendRequests(this.store, { now: this.now });
   }
 
   /** Validates the route, creates the task and queues it. */
@@ -300,6 +304,20 @@ export class Router {
       type: 'SendApproved',
       payload: { messageId, approvedBy, v: 1, taskId: message.taskId, correlationId: message.correlationId, step: null },
     });
+  }
+
+  /**
+   * Manager action: approve one messenger send request (Commit 14). Single use:
+   * the sending process consumes it at the click, and a second send needs a new
+   * request. Refused when the request is not pending or ran out of time.
+   */
+  approveSendRequest(requestId: string, approvedBy: string): SendRequestRecord {
+    return this.sendRequests.approve(requestId, approvedBy);
+  }
+
+  /** Manager action: refuse one messenger send request. The draft stays in the editor. */
+  rejectSendRequest(requestId: string, rejectedBy: string): SendRequestRecord {
+    return this.sendRequests.reject(requestId, rejectedBy);
   }
 
   /** Test seam: the notifier this router uses (so tests can check announcement rules). */
