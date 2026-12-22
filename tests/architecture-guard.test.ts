@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const projectRoot = join(here, '..', '..');
+const coreDir = join(projectRoot, 'src', 'core');
+
+function collectFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) {
+      out.push(...collectFiles(full));
+    } else if (entry.endsWith('.ts')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+/**
+ * ChatGPT pre-condition #1: the core must stay independent of Playwright.
+ * The browser layer is an adapter; the core only knows BrowserController.
+ */
+test('core never imports playwright', () => {
+  const offenders: string[] = [];
+  for (const file of collectFiles(coreDir)) {
+    const content = readFileSync(file, 'utf8');
+    if (/from\s+['"][^'"]*playwright[^'"]*['"]/.test(content)) {
+      offenders.push(file);
+    }
+  }
+  assert.deepEqual(offenders, []);
+});
+
+test('no source file hardcodes an api key literal', () => {
+  const offenders: string[] = [];
+  for (const file of collectFiles(join(projectRoot, 'src'))) {
+    const content = readFileSync(file, 'utf8');
+    if (/sk-[A-Za-z0-9]{16,}/.test(content)) {
+      offenders.push(file);
+    }
+  }
+  assert.deepEqual(offenders, []);
+});
