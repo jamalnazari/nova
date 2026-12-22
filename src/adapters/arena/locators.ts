@@ -13,9 +13,22 @@ import type { LocatorRegistry } from '../../core/contracts.js';
  * 4.3). The panel is an expected state, so the adapter treats it as transient.
  */
 export const ARENA_ADAPTER_ID = 'arena';
-export const ARENA_ADAPTER_VERSION = '0.1.0';
+export const ARENA_ADAPTER_VERSION = '0.2.0';
 export const ARENA_HOSTS = ['arena.ai', 'lmarena.ai'] as const;
 export const ARENA_KEEP_WORKING_TEXT = 'Keep working';
+
+/**
+ * Button labels of Arena's recovery panels (Commit 15 addendum). They were read off
+ * the manager's screen: "Something went wrong. Reconnect to continue this chat"
+ * (Reconnect, New chat) and the limit state (Continue, New chat). The DOM of these
+ * buttons is not verified; they are matched by their exact text, and the live
+ * calibration must confirm them before any live use (open item 51).
+ */
+export const ARENA_RECOVERY_TEXTS = {
+  continue: 'Continue',
+  reconnect: 'Reconnect',
+  newChat: 'New chat',
+} as const;
 
 export const ARENA_LOCATORS: LocatorRegistry = {
   adapterId: ARENA_ADAPTER_ID,
@@ -34,6 +47,8 @@ export const ARENA_LOCATORS: LocatorRegistry = {
     blockingPanel: '[role="dialog"], [data-testid="task-feedback"]',
     dismissPanel: '[role="dialog"] button, [data-testid="task-feedback"] button',
     rateLimitNotice: '[data-testid="rate-limit-notice"]',
+    // Candidate (open item 51): any button; the exact label decides, not the class.
+    recoveryButton: 'button',
   },
   required: ['editor', 'sendButton'],
 };

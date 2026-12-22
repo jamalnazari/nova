@@ -216,6 +216,28 @@ export interface AdapterContext {
  * locators, RateLimitedError when the site throttles, and
  * HumanInterventionRequiredError when only a person can continue.
  */
+/**
+ * Operational status of a site tab (Commit 15 addendum). Read-only. The
+ * Orchestrator checks it before every write and send, so the page is classified
+ * before anything is typed or clicked:
+ *  - READY: the composer is there; proceed.
+ *  - LIMIT_REACHED: the site stopped the conversation and offers Continue.
+ *  - NEEDS_NEW_CHAT: the conversation cannot continue; a reconnect or a new chat is needed.
+ *  - NEEDS_LOGIN: the site shows its sign-in page; the manager must sign in.
+ *  - DOM_CHANGED: a required element is missing and no known recovery control shows.
+ *  - RATE_LIMITED: the site shows its rate-limit notice.
+ */
+export const OPERATIONAL_STATUSES = [
+  'READY',
+  'LIMIT_REACHED',
+  'NEEDS_NEW_CHAT',
+  'NEEDS_LOGIN',
+  'DOM_CHANGED',
+  'RATE_LIMITED',
+] as const;
+
+export type OperationalStatus = (typeof OPERATIONAL_STATUSES)[number];
+
 export interface SiteAdapter {
   readonly id: string;
   /** Adapter implementation version (bumped when its code or locators change). */
@@ -225,6 +247,8 @@ export interface SiteAdapter {
   connect(ctx: AdapterContext): Promise<void>;
   /** Read-only: inspects the page, never writes or sends. */
   capabilityCheck(): Promise<Capability>;
+  /** Read-only: classifies the page for the Orchestrator's gate (see OperationalStatus). */
+  operationalStatus(): Promise<OperationalStatus>;
   isReady(): Promise<boolean>;
   write(text: string): Promise<void>;
   send(): Promise<void>;

@@ -120,6 +120,14 @@ const PROFILES: Record<FakeSite, SiteProfile> = {
   },
 };
 
+/** Recovery screens (Commit 15 addendum). Arena only. */
+export type RecoveryScreen = 'limit' | 'reconnect';
+
+interface RecoveryState {
+  kind: RecoveryScreen;
+  host: HTMLElement;
+}
+
 interface SiteState {
   dom: JSDOM;
   options: Required<Omit<FakeSiteOptions, 'replies'>> & { replies: string[] };
@@ -135,6 +143,11 @@ interface SiteState {
   accepted: number;
   refused: number;
   refusalsLeft: number;
+  /** An open recovery screen, if any. */
+  recovery: RecoveryState | null;
+  /** Where the composer was when a "reconnect" screen removed it. */
+  detachedComposer: { parent: Node; next: Node | null } | null;
+  clicks: { continue: number; reconnect: number; newChat: number };
 }
 
 export class FakeSitesBrowser implements BrowserController {
@@ -237,6 +250,58 @@ export class FakeSitesBrowser implements BrowserController {
     state.sendButton.addEventListener('click', () => this.onSend(site, state));
   }
 
+  /**
+   * Arena: shows a recovery screen, as after an outage or a limit (Commit 15 addendum).
+   * "limit": a Continue button; the composer stays. "reconnect": the composer is removed,
+   * with Reconnect. "New chat" appears when `newChat` is true. Not a dialog, so it does
+   * not count as a blocking panel.
+   */
+  showRecovery(site: FakeSite, kind: RecoveryScreen, options: { newChat?: boolean } = {}): void {
+    const state = this.state(site);
+    this.clearRecovery(site);
+    const doc = state.dom.window.document;
+    const host = doc.createElement('div');
+    host.setAttribute('data-nova-recovery', kind);
+    const text = doc.createElement('p');
+    text.textContent =
+      kind === 'limit'
+        ? 'You have reached the limit of this conversation.'
+        : 'Something went wrong. Reconnect to continue this chat';
+    host.appendChild(text);
+    if (kind === 'limit') {
+      host.appendChild(this.recoveryButton(site, 'Continue', 'continue'));
+    } else {
+      this.detachComposer(state);
+      host.appendChild(this.recoveryButton(site, 'Reconnect', 'reconnect'));
+    }
+    if (options.newChat ?? true) {
+      host.appendChild(this.recoveryButton(site, 'New chat', 'newChat'));
+    }
+    state.panelHost.appendChild(host);
+    state.recovery = { kind, host };
+  }
+
+  /**
+   * Test hook: the site's rate limit has passed, so its notice goes away. The fake
+   * has no clock, so tests call this when their own clock says the limit is over.
+   */
+  clearRateLimitNotice(site: FakeSite): void {
+    this.showRateLimitNotice(this.state(site), false);
+  }
+
+  /** Removes the recovery screen and puts the composer back, if it was removed. */
+  clearRecovery(site: FakeSite): void {
+    const state = this.state(site);
+    state.recovery?.host.remove();
+    state.recovery = null;
+    this.restoreComposer(state);
+  }
+
+  /** How many times each recovery control was clicked. */
+  recoveryClicks(site: FakeSite): { continue: number; reconnect: number; newChat: number } {
+    return { ...this.state(site).clicks };
+  }
+
   setOptions(site: FakeSite, options: FakeSiteOptions): void {
     const state = this.state(site);
     state.options = { ...state.options, ...options, replies: options.replies ?? state.options.replies };
@@ -304,6 +369,9 @@ export class FakeSitesBrowser implements BrowserController {
       accepted: 0,
       refused: 0,
       refusalsLeft: options.rateLimitTimes ?? 0,
+      recovery: null,
+      detachedComposer: null,
+      clicks: { continue: 0, reconnect: 0, newChat: 0 },
     };
     state.options.rateLimitTimes = options.rateLimitTimes ?? 0;
 
@@ -410,6 +478,39 @@ export class FakeSitesBrowser implements BrowserController {
     if (!on && existing) {
       existing.remove();
     }
+  }
+
+  private recoveryButton(site: FakeSite, label: string, kind: keyof SiteState['clicks']): HTMLButtonElement {
+    const state = this.state(site);
+    const button = state.dom.window.document.createElement('button');
+    button.textContent = label;
+    button.addEventListener('click', () => {
+      state.clicks[kind] += 1;
+      if (kind === 'newChat') {
+        // A new chat starts empty: the old turns are gone.
+        state.thread.textContent = '';
+      }
+      this.clearRecovery(site);
+    });
+    return button;
+  }
+
+  private detachComposer(state: SiteState): void {
+    const editor = state.editor;
+    if (editor.parentNode && !state.detachedComposer) {
+      state.detachedComposer = { parent: editor.parentNode, next: editor.nextSibling };
+      editor.remove();
+    }
+  }
+
+  private restoreComposer(state: SiteState): void {
+    const place = state.detachedComposer;
+    if (!place) {
+      return;
+    }
+    const next = place.next && place.next.parentNode === place.parent ? place.next : null;
+    place.parent.insertBefore(state.editor, next);
+    state.detachedComposer = null;
   }
 
   private openFeedbackPanel(state: SiteState): void {

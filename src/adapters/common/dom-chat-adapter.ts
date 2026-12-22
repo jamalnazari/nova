@@ -6,6 +6,7 @@ import {
   type BrowserController,
   type Capability,
   type LocatorRegistry,
+  type OperationalStatus,
   type SiteAdapter,
 } from '../../core/contracts.js';
 import {
@@ -83,7 +84,19 @@ export interface DomChatConfig {
   transientPanel?: boolean;
   /** When set, recover() clicks the panel button whose text contains this value. */
   dismissButtonText?: string;
+  /**
+   * Exact button labels of the site's recovery controls (Commit 15 addendum).
+   * Matched against the text of the `recoveryButton` locator, never by class.
+   */
+  recoveryTexts?: RecoveryTexts;
 }
+
+export type RecoveryKind = 'continue' | 'reconnect' | 'newChat';
+
+export type RecoveryTexts = Partial<Record<RecoveryKind, string>>;
+
+/** Which recovery controls are on the page right now. Names and flags only. */
+export type RecoveryButtons = Record<RecoveryKind, boolean>;
 
 export interface DomChatAdapterOptions {
   locators?: LocatorRegistry;
@@ -185,6 +198,7 @@ export class DomChatAdapter implements SiteAdapter {
   private readonly openHint: string;
   private readonly transientPanel: boolean;
   private readonly dismissButtonText: string | null;
+  private readonly recoveryTexts: RecoveryTexts;
 
   constructor(config: DomChatConfig, options: DomChatAdapterOptions = {}) {
     this.id = config.id;
@@ -194,6 +208,7 @@ export class DomChatAdapter implements SiteAdapter {
     this.openHint = config.openHint;
     this.transientPanel = config.transientPanel ?? false;
     this.dismissButtonText = config.dismissButtonText ?? null;
+    this.recoveryTexts = config.recoveryTexts ?? {};
 
     const registry = options.locators ?? config.registry;
     this.locators = registry.locators;
@@ -545,6 +560,80 @@ export class DomChatAdapter implements SiteAdapter {
       this.draftText = '';
     }
     return reply;
+  }
+
+  /**
+   * Read-only classification of the page (Commit 15 addendum). Order matters:
+   * a sign-in page or a Continue control wins over the composer, so a limit
+   * screen that still shows the composer is not READY.
+   */
+  async operationalStatus(): Promise<OperationalStatus> {
+    await this.ensureTab();
+    const probe = await this.probe();
+    if (probe.signedOut) {
+      return 'NEEDS_LOGIN';
+    }
+    const buttons = await this.recoveryButtons();
+    if (buttons.continue) {
+      return 'LIMIT_REACHED';
+    }
+    if (probe.presence.rateLimitNotice) {
+      return 'RATE_LIMITED';
+    }
+    if (!probe.editor) {
+      return buttons.reconnect || buttons.newChat ? 'NEEDS_NEW_CHAT' : 'DOM_CHANGED';
+    }
+    // A blocking panel that is not a sign-in or limit state is left to write(),
+    // which already reports it as transient or as a human problem.
+    return 'READY';
+  }
+
+  /** True once the click that sends the message has been attempted in this chat. */
+  protected get sendStarted(): boolean {
+    return this.state === 'clicking' || this.state === 'sent';
+  }
+
+  /** Which recovery controls (by exact text) are on the page. */
+  protected async recoveryButtons(): Promise<RecoveryButtons> {
+    return this.evalPage<RecoveryButtons>(
+      this.script(`
+        const buttons = Array.from(document.querySelectorAll(S.recoveryButton || '#nova-none'));
+        const R = ${JSON.stringify(this.recoveryTextsLowered())};
+        const has = (kind) => R[kind] !== null && buttons.some((el) => flat(el.textContent) === R[kind]);
+        return { continue: has('continue'), reconnect: has('reconnect'), newChat: has('newChat') };
+      `),
+    );
+  }
+
+  /** Clicks one recovery control by its exact text. Returns false when it is not on the page. */
+  protected async clickRecovery(kind: RecoveryKind): Promise<boolean> {
+    return this.evalPage<boolean>(
+      this.script(`
+        const target = ${JSON.stringify(this.recoveryTextsLowered()[kind] ?? null)};
+        if (target === null) return false;
+        const button = Array.from(document.querySelectorAll(S.recoveryButton || '#nova-none'))
+          .find((el) => flat(el.textContent) === target);
+        if (!button) return false;
+        button.click();
+        return true;
+      `),
+    );
+  }
+
+  /** True when the composer is back within the recovery timeout. */
+  protected async waitForComposer(): Promise<boolean> {
+    const back = await this.waitUntil(async () => ((await this.probe()).editor ? true : null), this.timeouts.recoverMs);
+    return back === true;
+  }
+
+  private recoveryTextsLowered(): Record<RecoveryKind, string | null> {
+    const lower = (text: string | undefined): string | null =>
+      text === undefined || text.trim().length === 0 ? null : text.trim().replace(/\s+/g, ' ').toLowerCase();
+    return {
+      continue: lower(this.recoveryTexts.continue),
+      reconnect: lower(this.recoveryTexts.reconnect),
+      newChat: lower(this.recoveryTexts.newChat),
+    };
   }
 
   async recover(): Promise<void> {

@@ -1,4 +1,10 @@
-import { CONTRACT_VERSION, type AdapterContext, type Capability, type SiteAdapter } from '../contracts.js';
+import {
+  CONTRACT_VERSION,
+  type AdapterContext,
+  type Capability,
+  type OperationalStatus,
+  type SiteAdapter,
+} from '../contracts.js';
 import {
   AdapterDegradedError,
   HumanInterventionRequiredError,
@@ -27,6 +33,8 @@ export interface MockAdapterOptions {
   noReply?: boolean;
   /** Contract version this mock claims to implement (tests use other values to check the gate). */
   contractVersion?: string;
+  /** Operational status reported to the Orchestrator's gate (default READY). */
+  operationalStatus?: OperationalStatus;
   /**
    * Injects a failure into one method. `kind` picks the standard error:
    * transient (plain Error, retried), degraded, rateLimited, humanIntervention.
@@ -55,6 +63,7 @@ export class MockSiteAdapter implements SiteAdapter {
   private readonly replies: string[];
   private readonly fallbackReply: string;
   private readonly ready: boolean;
+  private status: OperationalStatus;
   private readonly noReply: boolean;
   private readonly failOn?: MockAdapterOptions['failOn'];
   private remainingFailures: number;
@@ -68,6 +77,7 @@ export class MockSiteAdapter implements SiteAdapter {
     this.replies = options.replies ?? [];
     this.fallbackReply = options.fallbackReply ?? 'ack';
     this.ready = options.ready ?? true;
+    this.status = options.operationalStatus ?? 'READY';
     this.noReply = options.noReply ?? false;
     this.failOn = options.failOn;
     this.remainingFailures = options.failOn?.times ?? 1;
@@ -95,6 +105,16 @@ export class MockSiteAdapter implements SiteAdapter {
         { name: 'send-button-found', ok: this.ready },
       ],
     };
+  }
+
+  /** Not recorded in `calls`: the gate runs before every write and send, and tests compare call lists. */
+  async operationalStatus(): Promise<OperationalStatus> {
+    return this.status;
+  }
+
+  /** Test hook: changes the status the gate sees (for example, after a recover). */
+  setOperationalStatus(status: OperationalStatus): void {
+    this.status = status;
   }
 
   async isReady(): Promise<boolean> {

@@ -86,7 +86,8 @@ test('multi-site with messengers: six adapters, one approval, one login, one res
     h.router.resume(task.id, 'manager');
     const second = await h.router.pumpOnce();
     assert.equal(second?.pause?.kind, 'WAITING_FOR_USER');
-    assert.match(second?.pause?.reason ?? '', /Log in to Rubika Web yourself/);
+    // The Orchestrator's sign-in gate reports the state (Commit 15 addendum), before the write.
+    assert.match(second?.pause?.reason ?? '', /sign-in page\. Log in yourself/);
     assert.equal(browser.accepted('telegram-web'), 1);
     assert.equal(browser.accepted('rubika-web'), 0, 'nothing typed into a sign-in page');
 
