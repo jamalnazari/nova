@@ -18,6 +18,7 @@
     "live-check": "npm run build && node dist/src/browser/live-check.js",
     "calibrate": "npm run build && node dist/src/browser/calibrate.js",
     "validate": "npm run build && node dist/src/browser/validate.js",
+    "runner": "npm run build && node dist/src/runner/main.js",
     "dashboard": "npm run build && node dist/src/dashboard/main.js"
   },
   "devDependencies": {

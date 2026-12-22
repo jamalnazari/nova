@@ -67,6 +67,9 @@ test('multi-site: one workflow across Gemini, ChatGPT and Arena, with a restart 
 
     // Pump 2 (a minute later): Gemini accepts; ChatGPT waits for the manager.
     h.clock.advance(60_000);
+    // The site's rate limit has passed by now. Its notice would otherwise block the
+    // write (Commit 15 addendum: a visible RATE_LIMITED status pauses before writing).
+    browser.clearRateLimitNotice('gemini');
     const second = await h.router.pumpOnce();
     assert.equal(second?.pause?.kind, 'HUMAN_APPROVAL_REQUIRED');
     assert.equal(browser.accepted('gemini'), 1);

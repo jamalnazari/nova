@@ -10,7 +10,7 @@ import { Orchestrator } from '../src/core/orchestrator.js';
 import { DenyApprove, RecordingApproval } from '../src/core/approval.js';
 import { MockSiteAdapter } from '../src/core/mock/mock-site-adapter.js';
 import { Store } from '../src/core/store.js';
-import { CONTRACT_VERSION, type Capability, type SiteAdapter } from '../src/core/contracts.js';
+import { CONTRACT_VERSION, type Capability, type OperationalStatus, type SiteAdapter } from '../src/core/contracts.js';
 
 const EVENT_NAMES = [
   'MessageQueued',
@@ -647,6 +647,9 @@ class PlainAdapter implements SiteAdapter {
       features: { ready: true },
       checks: [{ name: 'editor-found', ok: true }],
     };
+  }
+  async operationalStatus(): Promise<OperationalStatus> {
+    return 'READY';
   }
   async isReady(): Promise<boolean> {
     return true;

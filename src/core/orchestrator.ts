@@ -363,6 +363,9 @@ export class Orchestrator implements WorkflowEngine {
       toId: step.toAdapterId,
     });
 
+    // Before the capability check: a recovery screen removes the composer, which
+    // the capability check would report as a degraded page. Recover first, then check.
+    await this.checkOperational(adapter, 'write');
     const capability = await adapter.capabilityCheck();
     this.assertCapability(adapter, capability);
     this.emit(task, step.index, 'AdapterReady', {
@@ -476,6 +479,9 @@ export class Orchestrator implements WorkflowEngine {
         reason: `${ERROR_CODES.EMERGENCY_STOP}: text typed, not sent`,
       });
     }
+    // Before the approval is consumed and before the message is marked sent: a
+    // blocked send leaves the draft and its approval exactly as they were.
+    await this.checkOperational(adapter, 'send');
     if (this.draftMode) {
       // Draft Mode: the text is in the editor. Sending needs an unused approval
       // of this exact message, consumed here, right before the click.
@@ -567,6 +573,62 @@ export class Orchestrator implements WorkflowEngine {
         throw error;
       }
       return null;
+    }
+  }
+
+  /**
+   * Operational gate (Commit 15 addendum). Runs before every write and every
+   * send, so the page is classified before anything is typed or clicked.
+   *  - RATE_LIMITED: RateLimitedError, so the queue retries later.
+   *  - NEEDS_LOGIN, DOM_CHANGED: HumanInterventionRequired (WAITING_FOR_USER).
+   *  - LIMIT_REACHED, NEEDS_NEW_CHAT: recover() once, then the status is checked again.
+   * A send is never made in the same hop as a recovery. Recovery may have started
+   * a new chat and emptied the composer, so the draft is kept and the manager resumes.
+   */
+  private async checkOperational(adapter: SiteAdapter, phase: 'write' | 'send'): Promise<void> {
+    const status = await adapter.operationalStatus();
+    if (status === 'READY') {
+      return;
+    }
+    if (status === 'RATE_LIMITED') {
+      throw new RateLimitedError(`${adapter.id} is rate limited`, adapter.id);
+    }
+    if (status === 'NEEDS_LOGIN') {
+      throw new HumanInterventionRequiredError(
+        `${adapter.id}: the site shows its sign-in page. Log in yourself, then resume`,
+        adapter.id,
+      );
+    }
+    if (status === 'DOM_CHANGED') {
+      throw new HumanInterventionRequiredError(
+        `${adapter.id}: the page no longer matches the calibrated layout; recalibrate, then resume`,
+        adapter.id,
+      );
+    }
+    if (status !== 'LIMIT_REACHED' && status !== 'NEEDS_NEW_CHAT') {
+      throw new HumanInterventionRequiredError(`${adapter.id}: unexpected status ${String(status)}`, adapter.id);
+    }
+    try {
+      await adapter.recover();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new HumanInterventionRequiredError(
+        `${adapter.id}: recovery from ${status} failed (${message}); continue the chat yourself, then resume`,
+        adapter.id,
+      );
+    }
+    const after = await adapter.operationalStatus();
+    if (after !== 'READY') {
+      throw new HumanInterventionRequiredError(
+        `${adapter.id}: still ${after} after recovery; continue the chat yourself, then resume`,
+        adapter.id,
+      );
+    }
+    if (phase === 'send') {
+      throw new HumanInterventionRequiredError(
+        `${adapter.id}: recovered before the send; the draft is kept. Resume to write and send it again`,
+        adapter.id,
+      );
     }
   }
 
