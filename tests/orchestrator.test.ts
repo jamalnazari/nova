@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { AuditTrail } from '../src/core/audit.js';
-import { NovaEventBus } from '../src/core/events.js';
+import { NOVA_EVENT_NAMES, NovaEventBus } from '../src/core/events.js';
 import { Orchestrator } from '../src/core/orchestrator.js';
 import { DenyApprove, RecordingApproval } from '../src/core/approval.js';
 import { MockSiteAdapter } from '../src/core/mock/mock-site-adapter.js';
 import { Store } from '../src/core/store.js';
+import { CONTRACT_VERSION, type Capability, type SiteAdapter } from '../src/core/contracts.js';
 
 const EVENT_NAMES = [
   'MessageQueued',
@@ -24,7 +25,7 @@ const EVENT_NAMES = [
 
 function setup(
   options: {
-    adapters?: MockSiteAdapter[];
+    adapters?: SiteAdapter[];
     approval?: RecordingApproval | DenyApprove;
     store?: Store;
     audit?: AuditTrail;
@@ -494,6 +495,186 @@ test('adapter readiness and replies are stored as task events, and approval prev
     assert.ok(types.includes('AdapterReady'));
     assert.ok(types.includes('ReplyReceived'));
     assert.ok(!approval.requests[0]?.preview.includes('09351234567'));
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a degraded page stops the loop at once, without retries', async () => {
+  const gemini = new MockSiteAdapter({
+    id: 'gemini',
+    replies: ['never'],
+    failOn: { method: 'write', times: 5, kind: 'degraded', message: 'editor not found' },
+  });
+  const chatgpt = new MockSiteAdapter({ id: 'chatgpt', replies: ['never'] });
+  const { dir, store, orchestrator } = setup({ adapters: [gemini, chatgpt] });
+  try {
+    const task = await relay(orchestrator);
+    const result = await orchestrator.run(task.id);
+
+    assert.equal(result.state, 'FAILED');
+    assert.ok(result.error?.startsWith('AdapterDegradedError: editor not found'));
+    assert.equal(gemini.countCalls('write'), 1); // not retried
+    assert.equal(chatgpt.countCalls('connect'), 0); // the loop stopped before hop two
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a human-only block pauses the task and is not retried', async () => {
+  const gemini = new MockSiteAdapter({
+    id: 'gemini',
+    replies: ['never'],
+    failOn: { method: 'send', times: 5, kind: 'humanIntervention', message: 'captcha shown' },
+  });
+  const { dir, store, audit, orchestrator } = setup({ adapters: [gemini] });
+  try {
+    const task = await orchestrator.createTask([{ toAdapterId: 'gemini', body: 'hi' }]);
+    const result = await orchestrator.run(task.id);
+
+    assert.equal(result.state, 'WAITING_FOR_USER');
+    assert.equal(gemini.countCalls('send'), 1);
+    const reason = audit.list(task.id).find((entry) => entry.type === 'TaskWaitingForUser');
+    assert.ok(String(reason?.payload.reason).includes('HumanInterventionRequiredError'));
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rate limits are retried and the task continues when the limit lifts', async () => {
+  const gemini = new MockSiteAdapter({
+    id: 'gemini',
+    replies: ['gemini reply'],
+    failOn: { method: 'send', times: 2, kind: 'rateLimited' },
+  });
+  const { dir, store, orchestrator } = setup({ adapters: [gemini] });
+  try {
+    const task = await orchestrator.createTask([{ toAdapterId: 'gemini', body: 'hi' }]);
+    const result = await orchestrator.run(task.id);
+
+    assert.equal(result.state, 'COMPLETED');
+    assert.equal(gemini.countCalls('send'), 3);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a rate limit that lasts waits for the manager instead of failing', async () => {
+  const gemini = new MockSiteAdapter({
+    id: 'gemini',
+    replies: ['gemini reply'],
+    failOn: { method: 'send', times: 10, kind: 'rateLimited' },
+  });
+  const { dir, store, orchestrator } = setup({ adapters: [gemini] });
+  try {
+    const task = await orchestrator.createTask([{ toAdapterId: 'gemini', body: 'hi' }]);
+    const result = await orchestrator.run(task.id);
+
+    assert.equal(result.state, 'WAITING_FOR_USER');
+    assert.equal(gemini.countCalls('send'), 3); // maxAttempts, then pause
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the full relay emits the canonical event order', async () => {
+  const gemini = new MockSiteAdapter({ id: 'gemini', replies: ['gemini reply'] });
+  const chatgpt = new MockSiteAdapter({ id: 'chatgpt', replies: ['chatgpt reply'] });
+  const events = new NovaEventBus();
+  const order: string[] = [];
+  for (const name of NOVA_EVENT_NAMES) {
+    events.on(name, () => order.push(name));
+  }
+  const { dir, store, orchestrator } = setup({ adapters: [gemini, chatgpt], events });
+  try {
+    const task = await relay(orchestrator);
+    await orchestrator.run(task.id);
+
+    assert.deepEqual(order, [
+      'TaskCreated',
+      'MessageQueued',
+      'AdapterReady',
+      'MessageSent',
+      'ReplyReceived',
+      'MessageQueued',
+      'AdapterReady',
+      'MessageSent',
+      'ReplyReceived',
+      'RouteCompleted',
+      'TaskCompleted',
+    ]);
+    // The stored log follows the same order.
+    const stored = store.listEvents(task.id).map((event) => event.type);
+    assert.deepEqual(stored.filter((type) => type !== 'TaskCreated'), [
+      'MessageQueued',
+      'AdapterReady',
+      'MessageSent',
+      'ReplyReceived',
+      'MessageQueued',
+      'AdapterReady',
+      'MessageSent',
+      'ReplyReceived',
+      'RouteCompleted',
+    ]);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A second implementation written from the contract alone, not from the mock. */
+class PlainAdapter implements SiteAdapter {
+  readonly id = 'plain';
+  readonly version = '9.9.9';
+  readonly contractVersion = CONTRACT_VERSION;
+  private pending: string | null = null;
+  readonly sent: string[] = [];
+
+  async connect(): Promise<void> {}
+  async capabilityCheck(): Promise<Capability> {
+    return {
+      adapterId: this.id,
+      adapterVersion: this.version,
+      contractVersion: this.contractVersion,
+      domVersion: 'plain-dom',
+      features: { ready: true },
+      checks: [{ name: 'editor-found', ok: true }],
+    };
+  }
+  async isReady(): Promise<boolean> {
+    return true;
+  }
+  async write(text: string): Promise<void> {
+    this.pending = text;
+  }
+  async send(): Promise<void> {
+    this.sent.push(this.pending ?? '');
+  }
+  async readLastReply(): Promise<string | null> {
+    return `plain saw: ${this.sent.at(-1) ?? ''}`;
+  }
+  async recover(): Promise<void> {}
+}
+
+test('a different adapter implementation replaces the mock without changing the Orchestrator', async () => {
+  const plain = new PlainAdapter();
+  const chatgpt = new MockSiteAdapter({ id: 'chatgpt', replies: ['chatgpt reply'] });
+  const { dir, store, orchestrator } = setup({ adapters: [plain, chatgpt] });
+  try {
+    const task = await orchestrator.createTask([
+      { toAdapterId: 'plain', body: 'hello' },
+      { toAdapterId: 'chatgpt', body: 'forward: {{prev}}' },
+    ]);
+    const result = await orchestrator.run(task.id);
+
+    assert.equal(result.state, 'COMPLETED');
+    assert.deepEqual(plain.sent, ['hello']);
+    assert.equal(chatgpt.drafts.at(-1), 'forward: plain saw: hello');
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

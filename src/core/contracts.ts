@@ -114,9 +114,17 @@ export interface CapabilityCheck {
   detail?: string;
 }
 
+/**
+ * Version of the shared SiteAdapter / Provider / ContactAdapter contracts.
+ * An adapter built against another contract version is refused before any
+ * message is written (Commit 2, ChatGPT condition: versioning).
+ */
+export const CONTRACT_VERSION = '1.0.0';
+
 export interface Capability {
   adapterId: string;
   adapterVersion: string;
+  contractVersion: string;
   domVersion: string | null;
   features: Record<string, boolean>;
   checks: CapabilityCheck[];
@@ -129,17 +137,114 @@ export interface AdapterContext {
   notify: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
 
-/** The shared contract every site adapter implements. */
+/**
+ * The shared contract every chat-site adapter implements (ChatGPT, Gemini,
+ * Arena, mocks). It knows only chat: contacts live in ContactAdapter.
+ *
+ * Errors: throw AdapterDegradedError when the page no longer matches the
+ * locators, RateLimitedError when the site throttles, and
+ * HumanInterventionRequiredError when only a person can continue.
+ */
 export interface SiteAdapter {
   readonly id: string;
+  /** Adapter implementation version (bumped when its code or locators change). */
   readonly version: string;
+  /** Version of the shared contract this adapter implements (see CONTRACT_VERSION). */
+  readonly contractVersion: string;
   connect(ctx: AdapterContext): Promise<void>;
+  /** Read-only: inspects the page, never writes or sends. */
   capabilityCheck(): Promise<Capability>;
   isReady(): Promise<boolean>;
   write(text: string): Promise<void>;
   send(): Promise<void>;
   readLastReply(opts: { timeoutMs: number }): Promise<string | null>;
+  /** Puts the page back into a known state after a failed write or send. */
   recover(): Promise<void>;
+}
+
+/**
+ * Model provider used by Nova itself (for example, to draft text). Separate
+ * from site adapters: a provider is an API, a site adapter drives a web page.
+ * Replaceable: the Orchestrator never imports a concrete provider.
+ */
+export interface ProviderCapability {
+  providerId: string;
+  providerVersion: string;
+  contractVersion: string;
+  ok: boolean;
+  detail?: string;
+}
+
+export interface CompletionRequest {
+  prompt: string;
+  system?: string;
+  timeoutMs: number;
+}
+
+export interface Provider {
+  readonly id: string;
+  readonly version: string;
+  readonly contractVersion: string;
+  capabilityCheck(): Promise<ProviderCapability>;
+  complete(request: CompletionRequest): Promise<{ text: string }>;
+}
+
+/**
+ * Contacts are a different concern from chat. Contract only in v0.1; no
+ * implementation ships until v0.2. Contact data is personal: it is never
+ * written to a text log or sent to a model (see redact.ts).
+ */
+export interface ContactInput {
+  name: string;
+  phone: string;
+}
+
+export type ContactStatus = 'added' | 'not_registered' | 'already_exists' | 'error';
+
+export interface ContactResult {
+  phone: string;
+  name: string;
+  status: ContactStatus;
+  errorMessage?: string;
+}
+
+export interface ContactAdapter {
+  readonly id: string;
+  readonly version: string;
+  readonly contractVersion: string;
+  capabilityCheck(): Promise<ProviderCapability>;
+  addContact(contact: ContactInput): Promise<ContactResult>;
+}
+
+/** Workflow contract: what the rest of Nova needs from the Orchestrator. */
+export interface RelayHop {
+  /** Id of the site adapter that receives the message. */
+  toAdapterId: string;
+  /** Message body. `{{prev}}` is replaced with the previous hop's reply. */
+  body: string;
+  subject?: string;
+  /** Id of the sender, defaults to the orchestrator. */
+  fromId?: string;
+}
+
+export interface CreateTaskOptions {
+  correlationId?: string;
+  subject?: string;
+}
+
+export interface RunResult {
+  taskId: string;
+  state: TaskState;
+  hops: number;
+  sent: number;
+  skipped: number;
+  error: string | null;
+}
+
+export interface WorkflowEngine {
+  createTask(hops: RelayHop[], options?: CreateTaskOptions): Promise<Task>;
+  run(taskId: string): Promise<RunResult>;
+  retry(taskId: string): Promise<Task>;
 }
 
 /** Human-in-the-loop seam. Every send passes through it. */

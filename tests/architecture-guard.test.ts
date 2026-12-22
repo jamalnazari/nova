@@ -46,3 +46,24 @@ test('no source file hardcodes an api key literal', () => {
   }
   assert.deepEqual(offenders, []);
 });
+
+/**
+ * Commit 2 condition (Gemini): the core knows no page internals and no
+ * browser protocol. Those belong to adapters and the locator registry.
+ */
+test('core knows no browser protocol or front-end internals', () => {
+  const forbidden = [
+    /from\s+['"][^'"]*(playwright|puppeteer|chrome-remote-interface)[^'"]*['"]/,
+    /__ngContext__/,
+    /appImManager/,
+    /\.\s*cdp\b|\bcdpSession\b/,
+  ];
+  const offenders: string[] = [];
+  for (const file of collectFiles(coreDir)) {
+    const content = readFileSync(file, 'utf8');
+    if (forbidden.some((pattern) => pattern.test(content))) {
+      offenders.push(file);
+    }
+  }
+  assert.deepEqual(offenders, []);
+});

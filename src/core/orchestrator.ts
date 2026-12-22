@@ -1,20 +1,34 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import type {
-  ApprovalPort,
-  BrowserController,
-  Capability,
-  LocatorRegistry,
-  Message,
-  SiteAdapter,
-  Task,
-  TaskState,
+import {
+  CONTRACT_VERSION,
+  type ApprovalPort,
+  type BrowserController,
+  type Capability,
+  type CreateTaskOptions,
+  type LocatorRegistry,
+  type Message,
+  type RelayHop,
+  type RunResult,
+  type SiteAdapter,
+  type Task,
+  type TaskState,
+  type WorkflowEngine,
 } from './contracts.js';
 import type { AuditTrail } from './audit.js';
+import {
+  AdapterDegradedError,
+  HumanInterventionRequiredError,
+  NovaError,
+  RateLimitedError,
+  isRetryable,
+} from './errors.js';
 import type { NovaEventBus } from './events.js';
 import { assertTransition, isTerminal } from './state-machine.js';
 import type { Store } from './store.js';
 import { redactText } from './redact.js';
+
+export type { CreateTaskOptions, RelayHop, RunResult } from './contracts.js';
 
 /**
  * Workflow Engine / Orchestrator.
@@ -26,21 +40,6 @@ import { redactText } from './redact.js';
  * - a dropped connection never triggers an automatic re-send: the task pauses
  *   in WAITING_FOR_USER and asks the manager
  */
-
-export interface RelayHop {
-  /** Id of the site adapter that receives the message. */
-  toAdapterId: string;
-  /** Message body. `{{prev}}` is replaced with the previous hop's reply. */
-  body: string;
-  subject?: string;
-  /** Id of the sender, defaults to the orchestrator. */
-  fromId?: string;
-}
-
-export interface CreateTaskOptions {
-  correlationId?: string;
-  subject?: string;
-}
 
 export interface OrchestratorOptions {
   store: Store;
@@ -54,15 +53,6 @@ export interface OrchestratorOptions {
   readReplyTimeoutMs?: number;
   maxAttempts?: number;
   retryDelayMs?: number;
-}
-
-export interface RunResult {
-  taskId: string;
-  state: TaskState;
-  hops: number;
-  sent: number;
-  skipped: number;
-  error: string | null;
 }
 
 export interface HopOutcome {
@@ -91,7 +81,7 @@ class UnsupportedBrowserController implements BrowserController {
   }
 }
 
-export class Orchestrator {
+export class Orchestrator implements WorkflowEngine {
   private readonly store: Store;
   private readonly audit: AuditTrail;
   private readonly events?: NovaEventBus;
@@ -263,8 +253,14 @@ export class Orchestrator {
       return this.result(task, steps.length, sent, skipped, null);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.fail(task, message);
-      return this.result(task, steps.length, sent, skipped, message);
+      if (error instanceof HumanInterventionRequiredError || error instanceof RateLimitedError) {
+        // Not a bug: the task waits until the manager (or time) can unblock it.
+        this.pause(task, `${error.name}: ${message}`);
+        return this.result(task, steps.length, sent, skipped, null);
+      }
+      const label = error instanceof NovaError ? `${error.name}: ${message}` : message;
+      this.fail(task, label);
+      return this.result(task, steps.length, sent, skipped, label);
     }
   }
 
@@ -337,17 +333,23 @@ export class Orchestrator {
       correlationId: task.correlationId,
       adapterId: adapter.id,
       adapterVersion: adapter.version,
+      contractVersion: adapter.contractVersion,
       domVersion: capability.domVersion,
     });
     this.store.appendEvent({
       taskId: task.id,
       type: 'AdapterReady',
-      payload: { adapterId: adapter.id, adapterVersion: adapter.version },
+      payload: {
+        adapterId: adapter.id,
+        adapterVersion: adapter.version,
+        contractVersion: adapter.contractVersion,
+      },
     });
     this.events?.emitEvent('AdapterReady', {
       taskId: task.id,
       adapterId: adapter.id,
       adapterVersion: adapter.version,
+      contractVersion: adapter.contractVersion,
       domVersion: capability.domVersion,
     });
 
@@ -467,13 +469,22 @@ export class Orchestrator {
   }
 
   private assertCapability(adapter: SiteAdapter, capability: Capability): void {
+    if (capability.contractVersion !== CONTRACT_VERSION) {
+      throw new AdapterDegradedError(
+        `Contract version mismatch for '${adapter.id}': adapter ${capability.contractVersion}, Nova ${CONTRACT_VERSION}`,
+        adapter.id,
+        capability.domVersion,
+      );
+    }
     const failed = capability.checks.filter((check) => !check.ok);
     const notReady = capability.features.ready !== true;
     if (failed.length > 0 || notReady) {
       const names = failed.map((check) => check.name).join(', ');
-      throw new Error(
+      throw new AdapterDegradedError(
         `Capability check failed for '${adapter.id}' (${capability.domVersion ?? 'unknown dom'})` +
           (names ? `: ${names}` : ''),
+        adapter.id,
+        capability.domVersion,
       );
     }
   }
@@ -483,7 +494,11 @@ export class Orchestrator {
       return await this.withRetry(() =>
         adapter.readLastReply({ timeoutMs: this.readReplyTimeoutMs }),
       );
-    } catch {
+    } catch (error) {
+      // Standard errors (degraded page, rate limit, human needed) must reach run().
+      if (error instanceof NovaError) {
+        throw error;
+      }
       return null;
     }
   }
@@ -542,8 +557,18 @@ export class Orchestrator {
         return await operation();
       } catch (error) {
         lastError = error;
-        if (attempt < this.maxAttempts && this.retryDelayMs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs));
+        if (!isRetryable(error)) {
+          // Degraded page or human needed: another try would only repeat the problem.
+          throw error;
+        }
+        if (attempt < this.maxAttempts) {
+          const delay =
+            error instanceof RateLimitedError && error.retryAfterMs !== undefined
+              ? error.retryAfterMs
+              : this.retryDelayMs;
+          if (delay > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delay));
+          }
         }
       }
     }
