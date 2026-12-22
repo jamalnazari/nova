@@ -16,6 +16,7 @@
     "browser-demo": "npm run build && node dist/src/browser/demo.js",
     "ops": "npm run build && node dist/src/ops.js",
     "live-check": "npm run build && node dist/src/browser/live-check.js",
+    "calibrate": "npm run build && node dist/src/browser/calibrate.js",
     "dashboard": "npm run build && node dist/src/dashboard/main.js"
   },
   "devDependencies": {

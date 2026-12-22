@@ -84,6 +84,31 @@ Gemini هم `editor` و هم `sendButton` را الزامی دارد.
 | `rateLimitNotice` | `[data-testid="rate-limit-notice"]` | نشانهٔ محدودیت نرخ چیست؟ | کاندید (ردیف ۲۵) |
 | میزبان‌ها | `arena.ai`، `lmarena.ai` | کدام آدرس واقعاً استفاده می‌شود؟ | کاندید |
 
+## ۵ب. کالیبراسیون (Commit 11): گزارش، اسنپ‌شات و چت هدف
+
+این بخش فقط‌خواندنی است. هیچ پیامی تایپ، کلیک یا ارسال نمی‌شود.
+
+۱. Chrome را با remote debugging باز کنید و تب‌های سایت‌ها را باز نگه دارید.
+۲. برای هر پیام‌رسان یک چت تستی اختصاصی با یک عنوان توافق‌شده بسازید (مثلاً `NOVA-TEST-CHAT-1`). **از نام یک مخاطب واقعی استفاده نکنید.** سپس متغیر محیطی را تنظیم کنید:
+   - `NOVA_TARGET_TELEGRAM_WEB`، `NOVA_TARGET_RUBIKA_WEB`، `NOVA_TARGET_EITAA_WEB`
+   - در همان پوسته‌ای که `npm run calibrate` را اجرا می‌کنید تنظیم کنید (`export` در لینوکس/مک، `set` در ویندوز). Nova فایل `.env` نمی‌خواند. Nova عنوان چت را نمی‌خواند؛ فقط در صفحه مقایسه می‌کند و جواب بله/خیر می‌دهد.
+۳. گزارش بگیرید:
+
+```
+NOVA_CDP_URL=http://127.0.0.1:9222 npm run calibrate
+```
+
+۴. برای ثبت یک نسخهٔ selectorها و اثرانگشت، با `--save` اجرا کنید. فایل‌ها در `data/calibration/` می‌روند (git ignore است). اگر صفحه ورود باشد یا چت هدف نباشد، ذخیره نمی‌شود.
+۵. برای آزمودن selectorهای جدید بدون ویرایش کد، فایل اسنپ‌شات را با `--registry` بدهید:
+
+```
+NOVA_CDP_URL=... npm run calibrate -- --registry data/calibration/telegram-web-0.1.0-xxxxxxxx.json
+```
+
+۶. گزارش هر سایت این موارد را نشان می‌دهد: نسخهٔ adapter و registry، وضعیت اثرانگشت، وضعیت selectorها (`ok`، `missing`، `ambiguous`، `invalid`)، وضعیت چت هدف (`match`، `mismatch`، `no-title`، `not-configured`) و نتیجهٔ capability check.
+
+**هشدار:** `ambiguous` یعنی یک selector بیش از یک عنصر پیدا کرده است. قبل از تأیید، آن را محدودتر کنید. `mismatch` یعنی باز بودن چت اشتباه است. چت درست را باز کنید، سپس دوباره اجرا کنید.
+
 ## ۶. چک‌لیست بعد از بررسی
 - [ ] `tab.found` برای هر سه سایت `true` است.
 - [ ] `missingRequired` خالی است (یا دلیلش ثبت شده).

@@ -26,6 +26,8 @@ export const EITAA_WEB_LOCATORS: LocatorRegistry = {
     assistantTurn: '.bubble.in',
     blockingPanel: '.modal.show',
     signedOut: '.auth-page',
+    // Placeholder chat title (Commit 11). Calibrate before any live use (open item 39).
+    chatTitle: '.chat-header .chat-title',
   },
   required: ['editor'],
 };

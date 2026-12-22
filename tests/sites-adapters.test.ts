@@ -147,6 +147,7 @@ test('no site adapter file contains selector text: selectors live in the locator
     'src/adapters/gemini/gemini-adapter.ts',
     'src/adapters/arena/arena-adapter.ts',
     'src/adapters/common/messenger-adapter.ts',
+    'src/adapters/common/target-check.ts',
     'src/adapters/telegram-web/telegram-web-adapter.ts',
     'src/adapters/rubika-web/rubika-web-adapter.ts',
     'src/adapters/eitaa-web/eitaa-web-adapter.ts',

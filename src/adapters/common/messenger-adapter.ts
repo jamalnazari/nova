@@ -10,9 +10,10 @@ import { DomChatAdapter, type DomChatConfig, type DomChatAdapterOptions } from '
  *    do not reply in order). So the chat base's strict pairing rule would
  *    rarely match. readLastMessage() reads the newest incoming message on its
  *    own, without pairing.
- *  - The chat is not chosen by Nova. The adapter acts on whatever chat is open
- *    in its tab. The manager opens the right chat; Nova cannot check the name
- *    of the chat without reading personal data, so it does not try.
+ *  - The chat is chosen by the manager, and Nova checks it before acting
+ *    (Commit 11, Safe Target Verification). The page's chat title is compared
+ *    with the agreed label inside the page: only yes or no leaves the page. A
+ *    wrong or unset target stops writes and sends (HumanInterventionRequired).
  *  - A sign-in page is a human step: Nova never logs in. The base class reports
  *    it as HumanInterventionRequired when the registry has a `signedOut`
  *    locator.
@@ -26,7 +27,8 @@ export type MessengerAdapterOptions = DomChatAdapterOptions;
 
 export class MessengerAdapter extends DomChatAdapter {
   constructor(config: MessengerConfig, options: MessengerAdapterOptions = {}) {
-    super(config, options);
+    // On for messengers: a message goes to real people (Commit 11).
+    super(config, { ...options, requireTarget: options.requireTarget ?? true });
   }
 
   /**

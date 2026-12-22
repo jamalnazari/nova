@@ -32,6 +32,8 @@ export const TELEGRAM_WEB_LOCATORS: LocatorRegistry = {
     assistantTurn: '.message-list-item:not(.own)',
     blockingPanel: '.popup.active, .modal.active',
     signedOut: '#auth-pages',
+    // Calibrated title of the open chat (Commit 11). Candidate, see open item 37.
+    chatTitle: '.ChatInfo .fullName',
   },
   required: ['editor'],
 };

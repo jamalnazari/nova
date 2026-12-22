@@ -26,6 +26,8 @@ export const RUBIKA_WEB_LOCATORS: LocatorRegistry = {
     assistantTurn: '.message-bubble.incoming',
     blockingPanel: '.modal-dialog[role="dialog"]',
     signedOut: '.login-page',
+    // Placeholder chat title (Commit 11). Calibrate before any live use (open item 38).
+    chatTitle: '.chat-header .chat-title',
   },
   required: ['editor'],
 };

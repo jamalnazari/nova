@@ -43,11 +43,16 @@ interface SiteProfile {
   body: string;
   /** Shown instead of `body` when the site is signed out (messengers only). */
   signedOutBody?: string;
+  /** Messengers: the element that shows the open chat's title, and its default text. */
+  titleSelector?: string;
   stopMarkup: string;
   turn: (role: 'user' | 'assistant') => { tag: string; attrs: Record<string, string> };
 }
 
 const MESSENGER_THREAD = `<main><div id="thread"></div></main><div id="panel-host"></div>`;
+
+/** The chat title the fixture shows by default. Tests that need another chat call setChatTitle. */
+export const FIXTURE_CHAT_TITLE = 'NOVA-TEST-CHAT';
 
 const PROFILES: Record<FakeSite, SiteProfile> = {
   chatgpt: {
@@ -81,30 +86,36 @@ const PROFILES: Record<FakeSite, SiteProfile> = {
     tabId: 'tab-telegram-web',
     url: 'https://web.telegram.org/a/#fixture',
     body: `${MESSENGER_THREAD}
+      <header><div class="ChatInfo"><span class="fullName">${FIXTURE_CHAT_TITLE}</span></div></header>
       <form><div id="editor" class="input-message-input" contenteditable="true"></div>
       <button type="button" id="send" class="btn-send" disabled></button></form>`,
     signedOutBody: `<main><div id="auth-pages" class="auth-page">Log in</div></main><div id="thread"></div><div id="panel-host"></div>`,
     stopMarkup: '',
+    titleSelector: '.ChatInfo .fullName',
     turn: (role) => ({ tag: 'div', attrs: { class: role === 'user' ? 'message-list-item own' : 'message-list-item' } }),
   },
   'rubika-web': {
     tabId: 'tab-rubika-web',
     url: 'https://web.rubika.ir/fixture',
     body: `${MESSENGER_THREAD}
+      <header><div class="chat-header"><span class="chat-title">${FIXTURE_CHAT_TITLE}</span></div></header>
       <form><div id="editor" class="message-input" contenteditable="true"></div>
       <button type="button" id="send" class="send-message" disabled></button></form>`,
     signedOutBody: `<main><div class="login-page">Log in</div></main><div id="thread"></div><div id="panel-host"></div>`,
     stopMarkup: '',
+    titleSelector: '.chat-header .chat-title',
     turn: (role) => ({ tag: 'div', attrs: { class: role === 'user' ? 'message-bubble outgoing' : 'message-bubble incoming' } }),
   },
   'eitaa-web': {
     tabId: 'tab-eitaa-web',
     url: 'https://web.eitaa.com/fixture',
     body: `${MESSENGER_THREAD}
+      <header><div class="chat-header"><span class="chat-title">${FIXTURE_CHAT_TITLE}</span></div></header>
       <form><div id="editor" class="input-message" contenteditable="true"></div>
       <button type="button" id="send" class="send-btn" disabled></button></form>`,
     signedOutBody: `<main><div class="auth-page">Log in</div></main><div id="thread"></div><div id="panel-host"></div>`,
     stopMarkup: '',
+    titleSelector: '.chat-header .chat-title',
     turn: (role) => ({ tag: 'div', attrs: { class: role === 'user' ? 'bubble out' : 'bubble in' } }),
   },
 };
@@ -194,6 +205,19 @@ export class FakeSitesBrowser implements BrowserController {
 
   panelOpen(site: FakeSite): boolean {
     return this.state(site).panelHost.querySelector('[role="dialog"]') !== null;
+  }
+
+  /** Messengers: changes the open chat's title, as if the manager switched chats. */
+  setChatTitle(site: FakeSite, title: string): void {
+    const profile = PROFILES[site];
+    if (profile.titleSelector === undefined) {
+      throw new Error(`${site} has no chat title`);
+    }
+    const el = this.state(site).dom.window.document.querySelector(profile.titleSelector);
+    if (!el) {
+      throw new Error(`${site} title element is missing`);
+    }
+    el.textContent = title;
   }
 
   /** Makes a messenger tab show its sign-in page (or the composer again). */
