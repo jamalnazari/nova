@@ -34,6 +34,7 @@ npm run ops -- timeline <taskId>            # تاریخچهٔ کامل یک Tas
 npm run ops -- resume <taskId>              # ادامه از آخرین نقطهٔ معتبر (فقط با دستور مدیر)
 npm run ops -- approve-resend <messageId> --yes   # اجازهٔ یک‌بارهٔ ارسال دوبارهٔ پیام failed
 npm run ops -- task <taskId>                # وضعیت دقیق یک Task (JSON، بدون متن پیام)
+npm run ops -- metrics [--since <ISO>]      # شمارش رویدادها، پیام‌ها و Taskها (JSON)
 npm run ops -- stop --by <name> --reason <text>   # توقف اضطراری: هیچ پیامی نوشته یا ارسال نمی‌شود
 npm run ops -- clear-stop --by <name>       # رفع توقف اضطراری (Taskهای متوقف هنوز منتظر resume‌اند)
 ```
@@ -45,6 +46,13 @@ npm run ops -- clear-stop --by <name>       # رفع توقف اضطراری (Ta
 - Retry با زمان‌بندی برای `RATE_LIMITED`؛ ارسال دوباره فقط با تأیید صریح و یک‌بارهٔ مدیر.
 - Event با نسخهٔ envelope (`v`, `taskId`, `correlationId`, `step`) و کد خطای ثابت (`ERROR_CODES`).
 - تست End-to-End روی Mock و صفحهٔ ساختگی ChatGPT؛ تست زنده نشده است.
+
+## Commit 6 (اولین Integration چندسایتی)
+
+- Adapterهای Gemini و Arena روی کلاس مشترک `DomChatAdapter` (ChatGPT هم حالا روی همان است).
+- تست چندسایتی: یک Workflow بین سه Adapter روی یک Browser با سه تب، با محدودیت نرخ، تأیید، پنل، ری‌استارت و resume؛ هیچ پیامی دوبار ارسال نمی‌شود.
+- گزارش سلامت (`buildHealthReport`) و شمارش (`ops metrics`)؛ اعلان با `action` و `command`.
+- selectorهای Gemini و Arena (به‌جز editor و sendButton) کاندیداهای تأییدنشده‌اند؛ تست زنده فقط با اجازهٔ مدیر. جزئیات: `docs/commit-6-notes.md`.
 
 ## اصول
 

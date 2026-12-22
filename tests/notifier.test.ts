@@ -111,3 +111,33 @@ test('the router announces a parked task once, and nothing after it is resumed a
     h.cleanup();
   }
 });
+
+test('each stop gets an action and a command; sinks and the stored event carry them', async () => {
+  const h = makeHarness({ adapters: [new MockSiteAdapter({ id: 'gemini', replies: ['x'] })] });
+  try {
+    const task = await h.router.submit([{ toAdapterId: 'gemini', body: 'hi' }], { correlationId: 'n-action' });
+    const sink = new MemoryNoticeSink();
+    const notifier = new Notifier(h.store, [sink]);
+
+    notifier.notify(notice(task.id, { kind: 'WAITING_FOR_USER', reason: 'no reply' }));
+    notifier.clear(task.id);
+    notifier.notify(notice(task.id, { kind: 'HUMAN_APPROVAL_REQUIRED', reason: 'not approved' }));
+    notifier.clear(task.id);
+    notifier.notify(notice(task.id, { kind: 'RATE_LIMITED', reason: 'limited', retryAt: '2026-12-22T11:00:00.000Z' }));
+
+    assert.deepEqual(
+      sink.notices.map((item) => [item.v, item.kind, item.action, item.command]),
+      [
+        [1, 'WAITING_FOR_USER', 'resume', `ops resume ${task.id}`],
+        [1, 'HUMAN_APPROVAL_REQUIRED', 'approve-send', `ops resume ${task.id}`],
+        [1, 'RATE_LIMITED', 'wait-retry', null],
+      ],
+    );
+    const stored = h.store.listEvents(task.id).filter((event) => event.type === 'NoticeSent').map((event) => JSON.parse(event.payload) as Record<string, unknown>);
+    assert.equal(stored[0]?.action, 'resume');
+    assert.equal(stored[2]?.action, 'wait-retry');
+  } finally {
+    h.cleanup();
+  }
+});
+
