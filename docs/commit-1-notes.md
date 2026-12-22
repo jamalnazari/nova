@@ -70,7 +70,7 @@ npm run demo      # یک رلهٔ کامل روی آداپتورهای ساخت�
 
 **باقی‌مانده برای Commit 2 (طبق شرط ChatGPT):** تعریف خطاهای استاندارد `AdapterDegraded`، `RateLimited`، `HumanInterventionRequired`؛ تست مستقل `capabilityCheck()` برای هر آداپتور؛ `contractVersion` در کنار `adapterVersion`؛ و تست ترتیب Eventها با نام‌های یکسان (نام‌های فعلی: `MessageQueued → AdapterReady → MessageSent → ReplyReceived → RouteCompleted`).
 
-**نتیجه اجرای تست‌ها:** `npm test` → ۲۲ تست، ۲۲ سبز، ۰ شکست (Node v22.22.3).
+**نتیجه اجرای تست‌ها:** در زمان بازبینی Commit 1 (۲۲ تست) — نتیجهٔ به‌روز در بخش ۷.
 
 ## ۵. رفتارهای مهم که تست شده‌اند
 
@@ -100,3 +100,20 @@ npm run demo      # یک رلهٔ کامل روی آداپتورهای ساخت�
 - **Commit 3**: `PlaywrightBrowserController` روی Chrome نصب‌شده با CDP + مدیریت تب (بدون ارسال پیام).
 - **Commit 4**: `ChatGPTAdapter` واقعی + `LocatorRegistry` نسخه‌بندی‌شده + `capabilityCheck` روی DOM واقعی.
 - **Commit 5**: آداپتورهای Gemini و Arena + رلهٔ کامل + تست زنده با اجازهٔ مدیر.
+
+## ۷. اصلاحات پس از بازبینی خط‌به‌خط Gemini (store.ts)
+
+| ایراد | وضعیت | تغییر |
+|---|---|---|
+| FOREIGN KEY صریح روی `route_steps`، `messages`، `task_events` | ✅ | `REFERENCES tasks (id)`؛ تست «child rows must point at an existing task» |
+| `nextAttempt()` غیراتمیک | ✅ | `MAX(attempt)+1` داخل `Store.transaction()` (`BEGIN IMMEDIATE`)؛ ساخت Task در Orchestrator یک تراکنش است؛ Eventها پس از Commit منتشر می‌شوند |
+| redact نشدن payload در `task_events` | ✅ | `appendEvent` از `redactObject` استفاده می‌کند؛ تست «event payloads are redacted» |
+| `JSON.parse` خراب کل `listAudit` را می‌اندازد | ✅ | ردیف خراب به `{ unreadable: true }` تبدیل می‌شود؛ تست «one damaged audit row» |
+| `findMessage` و attempt برای گزارش | ✅ | `listMessagesByCorrelation()` با attempt؛ `findMessage` برای idempotency بدون تغییر |
+| مهاجرت `tasks_migrated` بدون تراکنش | ✅ | بازسازی در `transaction()` با `foreign_keys = OFF` و برگشت کامل در خطا |
+
+**باگ کشف‌شده هنگام تست:** ایندکس `(correlation_id, attempt)` قبل از مهاجرت ساخته می‌شد و روی دیتابیس قدیمی (بدون ستون `attempt`) خطا می‌داد. ایندکس اکنون بعد از `migrate()` ساخته می‌شود. تست «legacy database» این مسیر را پوشش می‌دهد.
+
+**نکته:** دیتابیس‌های ساخته‌شده با ساختار قبل از این Commit، FOREIGN KEY ندارند؛ migration قدیمی FKها را اضافه نمی‌کند. دیتابیس دمو (`data/`) در `.gitignore` است و در صورت نیاز دوباره ساخته می‌شود.
+
+**نتیجه تست‌ها:** `npm test` → ۲۸ تست، ۲۸ سبز، ۰ شکست.

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 
 import { AuditTrail } from '../src/core/audit.js';
@@ -78,6 +79,7 @@ test('tasks are persisted and can be looked up by correlation id', () => {
 test('idempotency: the same (correlationId, contentHash, toId) is stored once', () => {
   const { store, dir } = tempDb();
   try {
+    store.createTask(sampleTask());
     assert.equal(store.insertMessage(sampleMessage()), true);
     assert.equal(store.insertMessage(sampleMessage({ id: 'msg-2' })), false);
     assert.equal(store.countMessages(), 1);
@@ -168,8 +170,11 @@ test('two processes write to the same WAL database while a third reads, without 
     store.close();
   `;
   try {
-    // Creating the schema first avoids a race between two fresh CREATE TABLE statements.
-    new Store(dbPath).close();
+    // Creating the schema and the parent task first avoids a race between two
+    // fresh CREATE TABLE statements, and gives the events a task to belong to.
+    const setup = new Store(dbPath);
+    setup.createTask(sampleTask({ id: 'wal-task' }));
+    setup.close();
 
     const writers = [1, 2].map((writer) =>
       runNode(process.execPath, ['--input-type=module', '-e', writerScript(writer)], {
@@ -198,6 +203,155 @@ test('two processes write to the same WAL database while a third reads, without 
     assert.equal(reader.listEvents('wal-task').length, perWriter * 2);
     assert.equal(reader.journalMode().toLowerCase(), 'wal');
     reader.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('child rows must point at an existing task (foreign keys)', () => {
+  const { store, dir } = tempDb();
+  try {
+    assert.throws(() => store.insertMessage(sampleMessage({ taskId: 'ghost' })));
+    assert.throws(() =>
+      store.insertRouteStep({
+        taskId: 'ghost',
+        index: 0,
+        fromId: 'nova',
+        toAdapterId: 'gemini',
+        subject: '',
+        body: 'x',
+      }),
+    );
+    assert.throws(() => store.appendEvent({ taskId: 'ghost', type: 'TaskCreated' }));
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('attempt numbers are unique per correlation id and a rollback writes nothing', () => {
+  const { store, dir } = tempDb();
+  try {
+    store.transaction(() => {
+      assert.equal(store.nextAttempt('corr-1'), 1);
+      store.createTask(sampleTask({ id: 'task-a', attempt: 1 }));
+    });
+    store.transaction(() => {
+      assert.equal(store.nextAttempt('corr-1'), 2);
+      store.createTask(sampleTask({ id: 'task-b', attempt: 2 }));
+    });
+    assert.equal(store.getTaskByCorrelationId('corr-1')?.id, 'task-b');
+
+    assert.throws(() =>
+      store.transaction(() => {
+        store.createTask(sampleTask({ id: 'task-c', attempt: 3 }));
+        throw new Error('boom');
+      }),
+    );
+    assert.equal(store.getTask('task-c'), null);
+    assert.equal(store.nextAttempt('corr-1'), 3);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('event payloads are redacted before they are stored', () => {
+  const { store, dir } = tempDb();
+  try {
+    store.createTask(sampleTask());
+    store.appendEvent({
+      taskId: 'task-1',
+      type: 'MessageQueued',
+      payload: { apiKey: 'sk-leaky-value', phone: '09351234567', toId: 'gemini' },
+    });
+    const raw = JSON.stringify(store.listEvents('task-1'));
+    assert.ok(!raw.includes('sk-leaky-value'));
+    assert.ok(!raw.includes('09351234567'));
+    assert.ok(raw.includes('gemini'));
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('one damaged audit row does not hide the rest of the trail', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nova-store-'));
+  const dbPath = join(dir, 'nova.db');
+  const store = new Store(dbPath);
+  try {
+    new AuditTrail(store).record('TaskCreated', { taskId: 'task-1', hops: 1 });
+    // Simulate a corrupted row written by something other than Nova.
+    const other = new DatabaseSync(dbPath);
+    other
+      .prepare(
+        "INSERT INTO audit_log (task_id, correlation_id, type, payload, at) VALUES ('task-1', NULL, 'TaskFailed', '{broken', '2026-12-22T00:00:00Z')",
+      )
+      .run();
+    other.close();
+    new AuditTrail(store).record('TaskCompleted', { taskId: 'task-1' });
+
+    const trail = store.listAudit('task-1');
+    assert.equal(trail.length, 3);
+    assert.deepEqual(trail[1]?.payload, { unreadable: true });
+    assert.equal(trail[2]?.type, 'TaskCompleted');
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('reports show the attempt each message belongs to', () => {
+  const { store, dir } = tempDb();
+  try {
+    store.createTask(sampleTask({ id: 'task-1', attempt: 1 }));
+    store.insertMessage(sampleMessage({ id: 'm-1', taskId: 'task-1', contentHash: 'h-1' }));
+    store.createTask(sampleTask({ id: 'task-2', attempt: 2 }));
+    store.insertMessage(sampleMessage({ id: 'm-2', taskId: 'task-2', contentHash: 'h-2' }));
+    const rows = store.listMessagesByCorrelation('corr-1');
+    assert.deepEqual(
+      rows.map((row) => [row.message.id, row.attempt]),
+      [
+        ['m-1', 1],
+        ['m-2', 2],
+      ],
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a legacy database with a unique correlation id is migrated without losing rows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nova-legacy-'));
+  const dbPath = join(dir, 'nova.db');
+  try {
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY, correlation_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL,
+        current_step INTEGER NOT NULL DEFAULT 0, total_steps INTEGER NOT NULL DEFAULT 0,
+        error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE route_steps (
+        task_id TEXT NOT NULL, idx INTEGER NOT NULL, to_adapter_id TEXT NOT NULL,
+        subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, PRIMARY KEY (task_id, idx)
+      );
+      INSERT INTO tasks VALUES ('legacy-1', 'corr-old', 'COMPLETED', 2, 2, NULL, '2026-01-01', '2026-01-01');
+      INSERT INTO route_steps (task_id, idx, to_adapter_id, subject, body) VALUES ('legacy-1', 0, 'gemini', '', 'a');
+      INSERT INTO route_steps (task_id, idx, to_adapter_id, subject, body) VALUES ('legacy-1', 1, 'chatgpt', '', 'b');
+    `);
+    legacy.close();
+
+    const store = new Store(dbPath);
+    try {
+      const task = store.getTask('legacy-1');
+      assert.equal(task?.attempt, 1);
+      assert.equal(store.listRouteSteps('legacy-1').length, 2);
+      assert.equal(store.nextAttempt('corr-old'), 2);
+    } finally {
+      store.close();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

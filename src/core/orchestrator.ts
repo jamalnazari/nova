@@ -136,43 +136,56 @@ export class Orchestrator {
   ): Promise<Task> {
     const correlationId = options.correlationId ?? randomUUID();
 
-    // Idempotent creation: an unfinished task with the same correlation id is
-    // returned instead of starting a second run.
-    const existing = this.store.getActiveTaskByCorrelationId(correlationId);
-    if (existing) {
-      return existing;
-    }
+    // The check, the attempt number and the inserts happen in one write
+    // transaction, so two processes cannot create the same attempt twice.
+    const { task, created } = this.store.transaction(() => {
+      // Idempotent creation: an unfinished task with the same correlation id
+      // is returned instead of starting a second run.
+      const existing = this.store.getActiveTaskByCorrelationId(correlationId);
+      if (existing) {
+        return { task: existing, created: false };
+      }
 
-    const id = randomUUID();
-    const now = new Date().toISOString();
-    const task: Task = {
-      id,
-      correlationId,
-      attempt: this.store.nextAttempt(correlationId),
-      state: 'CREATED',
-      currentStep: 0,
-      totalSteps: hops.length,
-      error: null,
-      createdAt: now,
-      updatedAt: now,
-    };
+      const id = randomUUID();
+      const now = new Date().toISOString();
+      const fresh: Task = {
+        id,
+        correlationId,
+        attempt: this.store.nextAttempt(correlationId),
+        state: 'CREATED',
+        currentStep: 0,
+        totalSteps: hops.length,
+        error: null,
+        createdAt: now,
+        updatedAt: now,
+      };
 
-    this.store.createTask(task);
-    hops.forEach((hop, index) => {
-      this.store.insertRouteStep({
-        taskId: id,
-        index,
-        fromId: hop.fromId ?? 'nova',
-        toAdapterId: hop.toAdapterId,
-        subject: hop.subject ?? options.subject ?? '',
-        body: hop.body,
+      this.store.createTask(fresh);
+      hops.forEach((hop, index) => {
+        this.store.insertRouteStep({
+          taskId: id,
+          index,
+          fromId: hop.fromId ?? 'nova',
+          toAdapterId: hop.toAdapterId,
+          subject: hop.subject ?? options.subject ?? '',
+          body: hop.body,
+        });
       });
+
+      this.audit.record('TaskCreated', { taskId: id, correlationId, hops: hops.length });
+      this.store.appendEvent({ taskId: id, type: 'TaskCreated', payload: { hops: hops.length } });
+      return { task: fresh, created: true };
     });
 
-    this.audit.record('TaskCreated', { taskId: id, correlationId, hops: hops.length });
-    this.store.appendEvent({ taskId: id, type: 'TaskCreated', payload: { hops: hops.length } });
-    this.events?.emitEvent('TaskCreated', { taskId: id, correlationId, hops: hops.length });
-
+    // Events go out only after the commit, so a listener never sees a task
+    // that could still be rolled back.
+    if (created) {
+      this.events?.emitEvent('TaskCreated', {
+        taskId: task.id,
+        correlationId,
+        hops: hops.length,
+      });
+    }
     return task;
   }
 
