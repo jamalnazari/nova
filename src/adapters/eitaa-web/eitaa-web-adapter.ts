@@ -1,10 +1,10 @@
-import type { DomChatAdapterOptions } from '../common/dom-chat-adapter.js';
+import type { MessengerAdapterOptions } from '../common/messenger-adapter.js';
 import { MessengerAdapter } from '../common/messenger-adapter.js';
 import { EITAA_WEB_ADAPTER_ID, EITAA_WEB_ADAPTER_VERSION, EITAA_WEB_HOSTS, EITAA_WEB_LOCATORS } from './locators.js';
 
 /** Eitaa Web adapter (Commit 10). Site configuration only; behaviour is in the messenger base. */
 export class EitaaWebAdapter extends MessengerAdapter {
-  constructor(options: DomChatAdapterOptions = {}) {
+  constructor(options: MessengerAdapterOptions = {}) {
     super(
       {
         id: EITAA_WEB_ADAPTER_ID,
