@@ -20,6 +20,16 @@ export const ERROR_CODES = {
   EMERGENCY_STOP: 'EMERGENCY_STOP',
   TRANSIENT: 'TRANSIENT',
   SESSION_GUARD: 'SESSION_GUARD',
+  /** Provider refused the API key (401/403). Never retried, never failed over: the key must be fixed. */
+  PROVIDER_AUTH: 'PROVIDER_AUTH',
+  /** Provider refused the request itself (400/404/422, or an unexpected reply). Not retried. */
+  PROVIDER_REJECTED: 'PROVIDER_REJECTED',
+  /** No usable key or config for a provider. Nothing is called. */
+  PROVIDER_NOT_CONFIGURED: 'PROVIDER_NOT_CONFIGURED',
+  /** A provider method that is declared but not built yet (for example stream). */
+  NOT_IMPLEMENTED: 'NOT_IMPLEMENTED',
+  /** Every provider in the failover chain failed with a retryable error. */
+  PROVIDER_EXHAUSTED: 'PROVIDER_EXHAUSTED',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
@@ -87,4 +97,40 @@ export class SessionGuardError extends NovaError {
  */
 export function isRetryable(error: unknown): boolean {
   return error instanceof RateLimitedError || error instanceof TransientError;
+}
+
+/**
+ * Provider errors (Commit 9). `providerId` is passed in the adapterId slot of
+ * NovaError, so logs and events name the provider the same way they name a
+ * site adapter. Messages never contain the API key or the response body.
+ */
+export class ProviderAuthError extends NovaError {
+  readonly code = ERROR_CODES.PROVIDER_AUTH;
+}
+
+export class ProviderRejectedError extends NovaError {
+  readonly code = ERROR_CODES.PROVIDER_REJECTED;
+}
+
+export class ProviderNotConfiguredError extends NovaError {
+  readonly code = ERROR_CODES.PROVIDER_NOT_CONFIGURED;
+}
+
+export class ProviderNotImplementedError extends NovaError {
+  readonly code = ERROR_CODES.NOT_IMPLEMENTED;
+}
+
+/** One line per failed attempt: which provider, which try, which error code. No messages. */
+export interface ProviderAttempt {
+  providerId: string;
+  attempt: number;
+  errorCode: string;
+}
+
+export class ProviderExhaustedError extends NovaError {
+  readonly code = ERROR_CODES.PROVIDER_EXHAUSTED;
+
+  constructor(message: string, readonly attempts: ProviderAttempt[]) {
+    super(message);
+  }
 }

@@ -236,6 +236,13 @@ export interface SiteAdapter {
 }
 
 /**
+ * Version of the Provider contract only (Commit 9). Kept apart from
+ * CONTRACT_VERSION so a Provider change does not force every site adapter to
+ * move. Bump it when the Provider shape changes.
+ */
+export const PROVIDER_CONTRACT_VERSION = '1.0.0';
+
+/**
  * Model provider used by Nova itself (for example, to draft text). Separate
  * from site adapters: a provider is an API, a site adapter drives a web page.
  * Replaceable: the Orchestrator never imports a concrete provider.
@@ -251,15 +258,51 @@ export interface ProviderCapability {
 export interface CompletionRequest {
   prompt: string;
   system?: string;
+  /** Timeout for one call to the provider (one attempt). The registry's retries are separate. */
   timeoutMs: number;
+  /** Model id. Defaults to the provider's configured model. */
+  model?: string;
+  maxTokens?: number;
 }
 
+export interface CompletionResult {
+  text: string;
+  /** Model that answered, when the provider reports it. */
+  model?: string;
+}
+
+export interface ProviderModel {
+  id: string;
+}
+
+export interface ProviderHealth {
+  providerId: string;
+  ok: boolean;
+  latencyMs: number;
+  /** Error code of the failure (see ERROR_CODES), or null when ok. Never a message with secrets. */
+  errorCode: string | null;
+  /** Short, redacted explanation for the manager. */
+  detail: string;
+}
+
+/**
+ * What every model provider implements. Failures are thrown as NovaErrors
+ * (see errors.ts): RateLimitedError for 429, TransientError for timeouts and
+ * 5xx, ProviderAuthError for a rejected key, ProviderRejectedError for a bad
+ * request. `generate` is a read-only API call; it never sends anything to a
+ * site.
+ */
 export interface Provider {
   readonly id: string;
   readonly version: string;
   readonly contractVersion: string;
   capabilityCheck(): Promise<ProviderCapability>;
-  complete(request: CompletionRequest): Promise<{ text: string }>;
+  generate(request: CompletionRequest): Promise<CompletionResult>;
+  /** Token chunks in order. Providers that do not stream throw ProviderNotImplementedError on first use. */
+  stream(request: CompletionRequest): AsyncIterable<string>;
+  /** Live check: one list call, never a completion. Never throws; reports the result. */
+  healthCheck(opts?: { timeoutMs?: number }): Promise<ProviderHealth>;
+  listModels(opts?: { timeoutMs?: number }): Promise<ProviderModel[]>;
 }
 
 /**
