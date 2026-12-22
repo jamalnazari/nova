@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   CONTRACT_VERSION,
+  PROVIDER_CONTRACT_VERSION,
   type ContactAdapter,
   type WorkflowEngine,
 } from '../src/core/contracts.js';
@@ -88,9 +89,9 @@ test('a provider answers only through the Provider contract', async () => {
   const provider = new MockProvider({ reply: 'drafted' });
   const capability = await provider.capabilityCheck();
   assert.equal(capability.ok, true);
-  assert.equal(capability.contractVersion, CONTRACT_VERSION);
+  assert.equal(capability.contractVersion, PROVIDER_CONTRACT_VERSION);
 
-  const result = await provider.complete({ prompt: 'summarise', timeoutMs: 1000 });
+  const result = await provider.generate({ prompt: 'summarise', timeoutMs: 1000 });
   assert.equal(result.text, 'drafted');
   assert.equal(provider.requests[0]?.prompt, 'summarise');
 });

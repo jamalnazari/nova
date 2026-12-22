@@ -18,14 +18,28 @@ const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 /** 9+ digits with optional separators, not glued to letters (keeps hashes readable). */
 const PHONE_PATTERN = /(?<![\w.])\+?\d[\d\s-]{7,}\d(?![\w.])/g;
 
-/** Masks phone-number shaped substrings inside free text. */
+/**
+ * Ids such as correlation ids are UUIDs. Their hyphen-separated digit groups can
+ * look like a phone number (about 1 in 90 random UUIDs), which would corrupt the
+ * audit trail. Whole UUIDs are set aside before the phone pattern runs.
+ */
+const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const SHIELD = /\u0000ID(\d+)\u0000/g;
+
+/** Masks phone-number shaped substrings and email addresses inside free text. UUIDs are kept. */
 export function redactText(text: string): string {
-  return text
+  const ids: string[] = [];
+  const shielded = text.replace(UUID_PATTERN, (match) => {
+    ids.push(match);
+    return `\u0000ID${ids.length - 1}\u0000`;
+  });
+  const redacted = shielded
     .replace(EMAIL_PATTERN, REDACTED)
     .replace(PHONE_PATTERN, (match) => {
       const digits = match.replace(/\D/g, '');
       return digits.length >= 10 ? REDACTED : match;
     });
+  return redacted.replace(SHIELD, (_match, index: string) => ids[Number(index)] ?? '');
 }
 
 export function redactValue(value: unknown, key?: string): unknown {
