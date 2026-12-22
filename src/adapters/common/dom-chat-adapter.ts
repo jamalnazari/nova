@@ -125,8 +125,10 @@ interface ElementShape {
   editable: boolean;
 }
 
-interface Probe {
+export interface Probe {
   editor: boolean;
+  /** The site shows its sign-in page: Nova never logs in, so the manager must. */
+  signedOut: boolean;
   blocking: boolean;
   dismiss: boolean;
   sendFound: boolean;
@@ -139,7 +141,7 @@ interface Probe {
   shape: { editor: ElementShape | null; send: ElementShape | null };
 }
 
-interface Turn {
+export interface Turn {
   role: string;
   text: string;
 }
@@ -226,6 +228,9 @@ export class DomChatAdapter implements SiteAdapter {
       probe = await this.probe();
     } catch {
       // No tab of this site: reported below as a failed check, not thrown.
+    }
+    if (probe?.signedOut) {
+      throw new HumanInterventionRequiredError(`Log in to ${this.label} yourself, then continue.`, this.id);
     }
     const editor = probe?.editor ?? false;
     const blocking = probe?.blocking ?? false;
@@ -352,11 +357,15 @@ export class DomChatAdapter implements SiteAdapter {
       throw new Error('write refused: a different message is still a draft');
     }
     await this.ensureTab();
+    // A sign-in page has no editor, so it is checked before the editor is looked for.
+    const probe = await this.probe();
+    if (probe.signedOut) {
+      throw new HumanInterventionRequiredError(`Log in to ${this.label} yourself, then continue.`, this.id);
+    }
     const focus = await this.evalPage<{ found: boolean; length: number }>(this.focusScript());
     if (!focus.found) {
       throw new AdapterDegradedError(`${this.label} editor not found`, this.id, this.domVersion);
     }
-    const probe = await this.probe();
     if (probe.blocking) {
       if (this.transientPanel) {
         // Expected after a task: recover() closes the panel, then the write is retried.
@@ -590,7 +599,7 @@ export class DomChatAdapter implements SiteAdapter {
    * long relay does not ask the browser for its tab list on every step. A failed
    * page call resets the trust (see evalPage).
    */
-  private async ensureTab(): Promise<void> {
+  protected async ensureTab(): Promise<void> {
     if (this.tabId && Date.now() - this.tabConfirmedAt < this.tabCheckMs) {
       return;
     }
@@ -620,7 +629,7 @@ export class DomChatAdapter implements SiteAdapter {
     return this.evalPage<Probe>(this.probeScript());
   }
 
-  private async readConversation(): Promise<{ turns: Turn[]; generating: boolean }> {
+  protected async readConversation(): Promise<{ turns: Turn[]; generating: boolean }> {
     return this.evalPage<{ turns: Turn[]; generating: boolean }>(this.conversationScript());
   }
 
@@ -685,6 +694,7 @@ export class DomChatAdapter implements SiteAdapter {
       };
       return {
         editor: !!q('editor'),
+        signedOut: !!(S.signedOut && q('signedOut')),
         blocking: !!q('blockingPanel'),
         dismiss: !!q('dismissPanel'),
         sendFound: !!send,

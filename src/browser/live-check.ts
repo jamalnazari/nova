@@ -4,6 +4,12 @@ import { ChatGptAdapter } from '../adapters/chatgpt/chatgpt-adapter.js';
 import { CHATGPT_HOSTS } from '../adapters/chatgpt/locators.js';
 import { GeminiAdapter } from '../adapters/gemini/gemini-adapter.js';
 import { GEMINI_HOSTS } from '../adapters/gemini/locators.js';
+import { EitaaWebAdapter } from '../adapters/eitaa-web/eitaa-web-adapter.js';
+import { EITAA_WEB_HOSTS } from '../adapters/eitaa-web/locators.js';
+import { RubikaWebAdapter } from '../adapters/rubika-web/rubika-web-adapter.js';
+import { RUBIKA_WEB_HOSTS } from '../adapters/rubika-web/locators.js';
+import { TelegramWebAdapter } from '../adapters/telegram-web/telegram-web-adapter.js';
+import { TELEGRAM_WEB_HOSTS } from '../adapters/telegram-web/locators.js';
 import { PlaywrightBrowserController } from './playwright-browser-controller.js';
 import { LiveCheckUsageError, liveCheckEndpoint, runLiveCheck } from './live-check-lib.js';
 
@@ -29,8 +35,22 @@ async function main(): Promise<number> {
     throw error;
   }
 
-  const adapters = [new ChatGptAdapter(), new GeminiAdapter(), new ArenaAdapter()];
-  const allowedHosts = [...CHATGPT_HOSTS, ...GEMINI_HOSTS, ...ARENA_HOSTS];
+  const adapters = [
+    new ChatGptAdapter(),
+    new GeminiAdapter(),
+    new ArenaAdapter(),
+    new TelegramWebAdapter(),
+    new RubikaWebAdapter(),
+    new EitaaWebAdapter(),
+  ];
+  const allowedHosts = [
+    ...CHATGPT_HOSTS,
+    ...GEMINI_HOSTS,
+    ...ARENA_HOSTS,
+    ...TELEGRAM_WEB_HOSTS,
+    ...RUBIKA_WEB_HOSTS,
+    ...EITAA_WEB_HOSTS,
+  ];
   const controller = new PlaywrightBrowserController({ endpoint, allowedHosts: [...allowedHosts] });
   await controller.connect();
   try {

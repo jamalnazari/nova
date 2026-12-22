@@ -22,7 +22,10 @@ import type { BrowserController, Tab } from '../../src/core/contracts.js';
  *    opens, with a "Keep working" button (Arena)
  */
 
-export type FakeSite = 'chatgpt' | 'gemini' | 'arena';
+export type FakeSite = 'chatgpt' | 'gemini' | 'arena' | 'telegram-web' | 'rubika-web' | 'eitaa-web';
+
+/** The three messengers (Commit 10). They are not AI chats: no stop button, no rate-limit notice. */
+export const MESSENGER_SITES: readonly FakeSite[] = ['telegram-web', 'rubika-web', 'eitaa-web'];
 
 export interface FakeSiteOptions {
   replies?: string[];
@@ -30,15 +33,21 @@ export interface FakeSiteOptions {
   replyDelayMs?: number;
   rateLimitTimes?: number;
   feedbackPanel?: boolean;
+  /** Messengers: the tab shows the sign-in page (no composer). */
+  signedOut?: boolean;
 }
 
 interface SiteProfile {
   tabId: string;
   url: string;
   body: string;
+  /** Shown instead of `body` when the site is signed out (messengers only). */
+  signedOutBody?: string;
   stopMarkup: string;
   turn: (role: 'user' | 'assistant') => { tag: string; attrs: Record<string, string> };
 }
+
+const MESSENGER_THREAD = `<main><div id="thread"></div></main><div id="panel-host"></div>`;
 
 const PROFILES: Record<FakeSite, SiteProfile> = {
   chatgpt: {
@@ -67,6 +76,36 @@ const PROFILES: Record<FakeSite, SiteProfile> = {
       <button type="button" id="send" aria-label="Send message" disabled></button></form>`,
     stopMarkup: '<button aria-label="Stop"></button>',
     turn: (role) => ({ tag: 'div', attrs: { 'data-turn-role': role } }),
+  },
+  'telegram-web': {
+    tabId: 'tab-telegram-web',
+    url: 'https://web.telegram.org/a/#fixture',
+    body: `${MESSENGER_THREAD}
+      <form><div id="editor" class="input-message-input" contenteditable="true"></div>
+      <button type="button" id="send" class="btn-send" disabled></button></form>`,
+    signedOutBody: `<main><div id="auth-pages" class="auth-page">Log in</div></main><div id="thread"></div><div id="panel-host"></div>`,
+    stopMarkup: '',
+    turn: (role) => ({ tag: 'div', attrs: { class: role === 'user' ? 'message-list-item own' : 'message-list-item' } }),
+  },
+  'rubika-web': {
+    tabId: 'tab-rubika-web',
+    url: 'https://web.rubika.ir/fixture',
+    body: `${MESSENGER_THREAD}
+      <form><div id="editor" class="message-input" contenteditable="true"></div>
+      <button type="button" id="send" class="send-message" disabled></button></form>`,
+    signedOutBody: `<main><div class="login-page">Log in</div></main><div id="thread"></div><div id="panel-host"></div>`,
+    stopMarkup: '',
+    turn: (role) => ({ tag: 'div', attrs: { class: role === 'user' ? 'message-bubble outgoing' : 'message-bubble incoming' } }),
+  },
+  'eitaa-web': {
+    tabId: 'tab-eitaa-web',
+    url: 'https://web.eitaa.com/fixture',
+    body: `${MESSENGER_THREAD}
+      <form><div id="editor" class="input-message" contenteditable="true"></div>
+      <button type="button" id="send" class="send-btn" disabled></button></form>`,
+    signedOutBody: `<main><div class="auth-page">Log in</div></main><div id="thread"></div><div id="panel-host"></div>`,
+    stopMarkup: '',
+    turn: (role) => ({ tag: 'div', attrs: { class: role === 'user' ? 'bubble out' : 'bubble in' } }),
   },
 };
 
@@ -157,6 +196,23 @@ export class FakeSitesBrowser implements BrowserController {
     return this.state(site).panelHost.querySelector('[role="dialog"]') !== null;
   }
 
+  /** Makes a messenger tab show its sign-in page (or the composer again). */
+  setSignedOut(site: FakeSite, signedOut: boolean): void {
+    const state = this.state(site);
+    const profile = PROFILES[site];
+    if (profile.signedOutBody === undefined) {
+      throw new Error(`${site} has no sign-in page`);
+    }
+    const doc = state.dom.window.document;
+    doc.body.innerHTML = signedOut ? (profile.signedOutBody as string) : profile.body;
+    state.thread = doc.getElementById('thread') as HTMLElement;
+    state.panelHost = doc.getElementById('panel-host') as HTMLElement;
+    state.editor = (doc.getElementById('editor') ?? doc.createElement('div')) as HTMLElement;
+    state.sendButton = (doc.getElementById('send') ?? doc.createElement('button')) as HTMLButtonElement;
+    state.editor.addEventListener('input', () => this.refreshSend(state));
+    state.sendButton.addEventListener('click', () => this.onSend(site, state));
+  }
+
   setOptions(site: FakeSite, options: FakeSiteOptions): void {
     const state = this.state(site);
     state.options = { ...state.options, ...options, replies: options.replies ?? state.options.replies };
@@ -197,7 +253,9 @@ export class FakeSitesBrowser implements BrowserController {
 
   private createSite(site: FakeSite, options: FakeSiteOptions): SiteState {
     const profile = PROFILES[site];
-    const dom = new JSDOM(`<!doctype html><html><body>${profile.body}</body></html>`, { runScripts: 'outside-only' });
+    const signedOut = options.signedOut === true && profile.signedOutBody !== undefined;
+    const body = signedOut ? (profile.signedOutBody as string) : profile.body;
+    const dom = new JSDOM(`<!doctype html><html><body>${body}</body></html>`, { runScripts: 'outside-only' });
     const doc = dom.window.document;
     const state: SiteState = {
       dom,
@@ -207,9 +265,11 @@ export class FakeSitesBrowser implements BrowserController {
         replyDelayMs: options.replyDelayMs ?? 5,
         rateLimitTimes: options.rateLimitTimes ?? 0,
         feedbackPanel: options.feedbackPanel ?? false,
+        signedOut: options.signedOut ?? false,
       },
-      editor: doc.getElementById('editor') as HTMLElement,
-      sendButton: doc.getElementById('send') as HTMLButtonElement,
+      // A sign-in page has no composer; detached stand-ins keep the fixture's listeners valid.
+      editor: (doc.getElementById('editor') ?? doc.createElement('div')) as HTMLElement,
+      sendButton: (doc.getElementById('send') ?? doc.createElement('button')) as HTMLButtonElement,
       thread: doc.getElementById('thread') as HTMLElement,
       panelHost: doc.getElementById('panel-host') as HTMLElement,
       stop: null,
@@ -297,6 +357,9 @@ export class FakeSitesBrowser implements BrowserController {
   }
 
   private showStop(site: FakeSite, state: SiteState, on: boolean): void {
+    if (PROFILES[site].stopMarkup === '') {
+      return; // messengers have no stop button
+    }
     const doc = state.dom.window.document;
     if (on && !state.stop) {
       const holder = doc.createElement('div');
