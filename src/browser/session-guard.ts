@@ -72,7 +72,20 @@ const FORBIDDEN_SCRIPT = [
   /\bWebSocket\b/,
   /\bchrome\s*\./,
   /\bimport\s*\(/,
+  // Indirect access: eval, Function, computed property names on global objects.
+  /\beval\s*\(/,
+  /\bFunction\s*\(/,
+  /\b(window|globalThis|self|top|parent|frames)\s*\[/,
+  /\bdocument\s*\[/,
+  /\.constructor\b/,
+  /\b(setTimeout|setInterval)\s*\(\s*['"`]/,
+  /\batob\s*\(/,
 ];
+
+/**
+ * Regex is a first line, not a proof: it cannot see every computed access.
+ * The next step is an AST check (open item in docs/open-items.md).
+ */
 
 export function assertSafeScript(script: string): void {
   if (script.length > 4_000) {

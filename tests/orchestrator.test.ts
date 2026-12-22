@@ -659,6 +659,9 @@ class PlainAdapter implements SiteAdapter {
     return `plain saw: ${this.sent.at(-1) ?? ''}`;
   }
   async recover(): Promise<void> {}
+  async diagnose(): Promise<Record<string, unknown>> {
+    return { adapterId: this.id };
+  }
 }
 
 test('a different adapter implementation replaces the mock without changing the Orchestrator', async () => {

@@ -15,9 +15,13 @@ class FakePage implements CdpPage {
   readonly evaluations: string[] = [];
   readonly pressed: string[] = [];
   failNext: Error | null = null;
+  typed: string[] = [];
   keyboard = {
     press: async (key: string) => {
       this.pressed.push(key);
+    },
+    insertText: async (text: string) => {
+      this.typed.push(text);
     },
   };
 
