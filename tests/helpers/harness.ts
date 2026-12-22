@@ -12,7 +12,12 @@ import { Store } from '../../src/core/store.js';
 
 /** A clock the test moves by hand, so retry times are exact. */
 export class FakeClock {
-  private time = Date.parse('2026-12-22T10:00:00.000Z');
+  private time: number;
+
+  /** Starts at 2026-12-22 10:00 UTC unless a start time (ms) is given. The time moves only by advance(). */
+  constructor(start = Date.parse('2026-12-22T10:00:00.000Z')) {
+    this.time = start;
+  }
 
   now = (): Date => new Date(this.time);
 

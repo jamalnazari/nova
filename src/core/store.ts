@@ -57,6 +57,27 @@ export interface EventInput {
   payload?: Record<string, unknown>;
 }
 
+export type SendRequestStatus = 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired';
+
+/** One human approval request for one messenger send attempt (Commit 14). */
+export interface SendRequestRecord {
+  id: string;
+  messageId: string;
+  taskId: string;
+  correlationId: string;
+  adapterId: string;
+  /** sha256 of the full draft text that will be clicked. */
+  draftHash: string;
+  /** Redacted, cut preview of the draft. Only for the approver to read. */
+  preview: string;
+  status: SendRequestStatus;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt: string | null;
+  decidedBy: string | null;
+  consumedAt: string | null;
+}
+
 /**
  * The (correlation_id, attempt) index needs the attempt column, which older
  * databases only get during migrate(), so it is created after the migration.
@@ -171,6 +192,29 @@ CREATE TABLE IF NOT EXISTS resend_approvals (
   approved_by  TEXT NOT NULL,
   used_at      TEXT
 );
+
+-- Commit 14 (additive): the human gate of a messenger send (second condition).
+-- The messenger adapter asks for one request per send attempt. The manager
+-- approves or rejects it in the dashboard or the CLI. An approved request is
+-- consumed once by the process that sends. Statuses: pending, approved,
+-- rejected, consumed, expired. Message text (preview) is kept only for the
+-- approver to read; events and audit rows never carry it.
+CREATE TABLE IF NOT EXISTS send_requests (
+  id             TEXT PRIMARY KEY,
+  message_id     TEXT NOT NULL REFERENCES messages (id),
+  task_id        TEXT NOT NULL REFERENCES tasks (id),
+  correlation_id TEXT NOT NULL,
+  adapter_id     TEXT NOT NULL,
+  draft_hash     TEXT NOT NULL,
+  preview        TEXT NOT NULL,
+  status         TEXT NOT NULL,
+  created_at     TEXT NOT NULL,
+  expires_at     TEXT NOT NULL,
+  decided_at     TEXT,
+  decided_by     TEXT,
+  consumed_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_send_requests_status ON send_requests (status);
 `;
 
 export class Store {
@@ -749,6 +793,99 @@ export class Store {
     };
   }
 
+  // ------------------------------------------------- send requests (Commit 14)
+
+  insertSendRequest(row: SendRequestRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO send_requests (id, message_id, task_id, correlation_id, adapter_id, draft_hash, preview,
+           status, created_at, expires_at, decided_at, decided_by, consumed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        row.id,
+        row.messageId,
+        row.taskId,
+        row.correlationId,
+        row.adapterId,
+        row.draftHash,
+        row.preview,
+        row.status,
+        row.createdAt,
+        row.expiresAt,
+        row.decidedAt,
+        row.decidedBy,
+        row.consumedAt,
+      );
+  }
+
+  getSendRequest(id: string): SendRequestRecord | null {
+    const row = this.db.prepare('SELECT * FROM send_requests WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? toSendRequest(row) : null;
+  }
+
+  /** Newest first. Stored statuses: the caller applies expiry (see SendRequests.list). */
+  listSendRequests(limit: number): SendRequestRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM send_requests ORDER BY created_at DESC, id DESC LIMIT ?')
+      .all(limit) as Record<string, unknown>[];
+    return rows.map(toSendRequest);
+  }
+
+  /** Requests still open (pending or approved) whose time ran out. */
+  dueSendRequestIds(now: string): string[] {
+    const rows = this.db
+      .prepare("SELECT id FROM send_requests WHERE status IN ('pending', 'approved') AND expires_at <= ?")
+      .all(now) as { id: string }[];
+    return rows.map((row) => row.id);
+  }
+
+  /** pending -> approved or rejected, only while the request is still in time. */
+  decideSendRequest(id: string, status: 'approved' | 'rejected', by: string, now: string): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE send_requests SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending' AND expires_at > ?",
+      )
+      .run(status, now, by, id, now);
+    return Number(result.changes) > 0;
+  }
+
+  /** Open request (pending or approved) -> rejected, used by the emergency stop. */
+  cancelSendRequest(id: string, by: string, now: string): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE send_requests SET status = 'rejected', decided_at = ?, decided_by = ? WHERE id = ? AND status IN ('pending', 'approved')",
+      )
+      .run(now, by, id);
+    return Number(result.changes) > 0;
+  }
+
+  /** approved -> consumed, once. False for any other status or when the approval is out of time. */
+  consumeSendRequest(id: string, now: string): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE send_requests SET status = 'consumed', consumed_at = ? WHERE id = ? AND status = 'approved' AND expires_at > ?",
+      )
+      .run(now, id, now);
+    return Number(result.changes) > 0;
+  }
+
+  /** pending or approved -> expired, only when the time ran out. */
+  expireSendRequest(id: string, now: string): boolean {
+    const result = this.db
+      .prepare("UPDATE send_requests SET status = 'expired' WHERE id = ? AND status IN ('pending', 'approved') AND expires_at <= ?")
+      .run(id, now);
+    return Number(result.changes) > 0;
+  }
+
+  /** Messages to this adapter that are in status 'sent' (newest first). The caller matches the body. */
+  sentMessagesTo(toId: string): { id: string; taskId: string; correlationId: string; body: string }[] {
+    const rows = this.db
+      .prepare("SELECT id, task_id, correlation_id, body FROM messages WHERE to_id = ? AND status = 'sent' ORDER BY created_at DESC")
+      .all(toId) as { id: string; task_id: string; correlation_id: string; body: string }[];
+    return rows.map((row) => ({ id: row.id, taskId: row.task_id, correlationId: row.correlation_id, body: row.body }));
+  }
+
   // ----------------------------------------------------------------- audit
 
   appendAudit(entry: AuditInput): void {
@@ -850,5 +987,23 @@ function mapMessage(row: Record<string, unknown>): Message {
     contentHash: String(row.content_hash),
     status: String(row.status) as Message['status'],
     createdAt: String(row.created_at),
+  };
+}
+
+function toSendRequest(row: Record<string, unknown>): SendRequestRecord {
+  return {
+    id: String(row.id),
+    messageId: String(row.message_id),
+    taskId: String(row.task_id),
+    correlationId: String(row.correlation_id),
+    adapterId: String(row.adapter_id),
+    draftHash: String(row.draft_hash),
+    preview: String(row.preview),
+    status: String(row.status) as SendRequestStatus,
+    createdAt: String(row.created_at),
+    expiresAt: String(row.expires_at),
+    decidedAt: row.decided_at === null || row.decided_at === undefined ? null : String(row.decided_at),
+    decidedBy: row.decided_by === null || row.decided_by === undefined ? null : String(row.decided_by),
+    consumedAt: row.consumed_at === null || row.consumed_at === undefined ? null : String(row.consumed_at),
   };
 }

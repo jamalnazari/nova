@@ -43,7 +43,12 @@ export type AuditEventType =
   | 'EmergencyStop'
   | 'EmergencyStopCleared'
   | 'SendApproved'
-  | 'SendUsed';
+  | 'SendUsed'
+  | 'SendRequested'
+  | 'SendRequestApproved'
+  | 'SendRequestRejected'
+  | 'SendRequestConsumed'
+  | 'SendRequestExpired';
 
 /**
  * Why a task stopped before its end. The three kinds are the ones the manager

@@ -12,13 +12,23 @@ import type { Store } from '../core/store.js';
  *  - approve-send: Router.approveSend. Approves one draft, single use. The send
  *                  happens when a process with the adapters runs the task.
  *  - clear-stop:   Router.clearEmergencyStop. Parked tasks still wait for resume.
+ *  - approve-request / reject-request: the human gate of a messenger send
+ *                  (Commit 14). Router.approveSendRequest / rejectSendRequest.
+ *                  The sending process consumes an approval once, at the click.
  *
  * The dashboard never sends, types or clicks. It has no adapters.
  */
 
-export type DashboardActionName = 'retry' | 'resume' | 'approve-send' | 'clear-stop';
+export type DashboardActionName = 'retry' | 'resume' | 'approve-send' | 'clear-stop' | 'approve-request' | 'reject-request';
 
-export const DASHBOARD_ACTIONS: readonly DashboardActionName[] = ['retry', 'resume', 'approve-send', 'clear-stop'];
+export const DASHBOARD_ACTIONS: readonly DashboardActionName[] = [
+  'retry',
+  'resume',
+  'approve-send',
+  'clear-stop',
+  'approve-request',
+  'reject-request',
+];
 
 export class DashboardActionError extends Error {
   constructor(
@@ -80,6 +90,16 @@ export async function runAction(
       const cleared = context.router.clearEmergencyStop(context.operator);
       return { action, cleared };
     }
+    case 'approve-request': {
+      const requestId = requireId(body, 'requestId');
+      const record = conflictOnFailureSync(() => context.router.approveSendRequest(requestId, context.operator));
+      return { action, requestId, status: record.status, approvedBy: context.operator, note: 'single use: the sending process uses it once, at the click' };
+    }
+    case 'reject-request': {
+      const requestId = requireId(body, 'requestId');
+      const record = conflictOnFailureSync(() => context.router.rejectSendRequest(requestId, context.operator));
+      return { action, requestId, status: record.status, rejectedBy: context.operator };
+    }
   }
 }
 
@@ -119,9 +139,9 @@ async function conflictOnFailure<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-function conflictOnFailureSync(run: () => void): void {
+function conflictOnFailureSync<T>(run: () => T): T {
   try {
-    run();
+    return run();
   } catch (error) {
     throw mapRouterError(error);
   }

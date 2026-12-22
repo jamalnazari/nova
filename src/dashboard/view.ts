@@ -1,7 +1,7 @@
 import { buildStoreHealth, type HealthReport } from '../core/health.js';
 import { buildMetrics, type MetricsReport } from '../core/metrics.js';
 import type { Router, TaskStatus } from '../core/router.js';
-import type { Store } from '../core/store.js';
+import type { SendRequestRecord, SendRequestStatus, Store } from '../core/store.js';
 import { buildTimeline, type TimelineEntry } from '../core/timeline.js';
 
 /**
@@ -12,6 +12,27 @@ import { buildTimeline, type TimelineEntry } from '../core/timeline.js';
  */
 
 export const DASHBOARD_SCHEMA = 'nova.dashboard/1';
+
+/**
+ * Status of a messenger send approval, for the manager. The preview is shown
+ * only while the request is pending: the approver must read it before deciding.
+ * Once decided or closed, the page keeps ids and statuses only.
+ */
+export interface SendRequestView {
+  requestId: string;
+  messageId: string;
+  taskId: string;
+  adapterId: string;
+  status: SendRequestStatus;
+  createdAt: string;
+  expiresAt: string;
+  decidedBy: string | null;
+  consumedAt: string | null;
+  preview: string | null;
+}
+
+/** Status of a Draft Mode send approval (Core, Router.approveSend). */
+export type CoreApprovalStatus = 'not-requested' | 'pending' | 'approved-unused' | 'consumed';
 
 export interface OverviewTask {
   taskId: string;
@@ -26,7 +47,7 @@ export interface OverviewTask {
   runAfter: string | null;
   stop: { kind: string; reason: string } | null;
   /** Messages in the editor waiting for the manager's send approval. */
-  pendingDrafts: { messageId: string; toId: string }[];
+  pendingDrafts: { messageId: string; toId: string; approval: CoreApprovalStatus }[];
 }
 
 export interface OverviewNotice {
@@ -47,6 +68,7 @@ export interface Overview {
   queue: { taskId: string; status: string; runAfter: string | null; state: string }[];
   tasks: OverviewTask[];
   notices: OverviewNotice[];
+  sendRequests: SendRequestView[];
 }
 
 export interface TaskDetail {
@@ -54,7 +76,8 @@ export interface TaskDetail {
   at: string;
   status: TaskStatus;
   timeline: TimelineEntry[];
-  pendingDrafts: { messageId: string; toId: string }[];
+  pendingDrafts: { messageId: string; toId: string; approval: CoreApprovalStatus }[];
+  sendRequests: SendRequestView[];
 }
 
 export interface ViewOptions {
@@ -70,7 +93,7 @@ export function buildOverview(store: Store, router: Router, options: ViewOptions
   const notices: OverviewNotice[] = [];
   for (const task of store.listTasks(limit)) {
     const status = router.taskStatus(task.id);
-    tasks.push(toOverviewTask(task, status));
+    tasks.push(toOverviewTask(store, task, status));
     for (const event of store.listEvents(task.id)) {
       if (event.type !== 'NoticeSent') {
         continue;
@@ -102,6 +125,7 @@ export function buildOverview(store: Store, router: Router, options: ViewOptions
     })),
     tasks,
     notices: notices.slice(0, 30),
+    sendRequests: sendRequestViews(router, 30),
   };
 }
 
@@ -115,14 +139,57 @@ export function buildTaskDetail(store: Store, router: Router, taskId: string, no
     at: now.toISOString(),
     status,
     timeline: buildTimeline(store, taskId),
-    pendingDrafts: status.messages.filter((message) => message.status === 'draft').map((message) => ({
-      messageId: message.messageId,
-      toId: message.toId,
-    })),
+    pendingDrafts: pendingDraftsOf(store, status.messages),
+    sendRequests: sendRequestViews(router, 50).filter((request) => request.taskId === taskId),
   };
 }
 
-function toOverviewTask(task: { id: string; correlationId: string; attempt: number; state: string; error: string | null; currentStep: number; totalSteps: number; updatedAt: string }, status: TaskStatus): OverviewTask {
+function pendingDraftsOf(
+  store: Store,
+  messages: { messageId: string; toId: string; status: string }[],
+): { messageId: string; toId: string; approval: CoreApprovalStatus }[] {
+  return messages
+    .filter((message) => message.status === 'draft')
+    .map((message) => ({ messageId: message.messageId, toId: message.toId, approval: coreApprovalOf(store, message.messageId) }));
+}
+
+/** Read-only: the Draft Mode approval row of one message, shown as a status. */
+export function coreApprovalOf(store: Store, messageId: string): CoreApprovalStatus {
+  const row = store.sendApprovalFor(messageId);
+  if (row === null) {
+    return 'not-requested';
+  }
+  if (row.approvedAt === null) {
+    return 'pending';
+  }
+  return row.usedAt === null ? 'approved-unused' : 'consumed';
+}
+
+/** Newest first. list() already shows an overdue request as expired, so only a pending one has a preview. */
+function sendRequestViews(router: Router, limit: number): SendRequestView[] {
+  return router.sendRequests.list(limit).map((record: SendRequestRecord) => toSendRequestView(record, record.status === 'pending'));
+}
+
+export function toSendRequestView(record: SendRequestRecord, showPreview: boolean): SendRequestView {
+  return {
+    requestId: record.id,
+    messageId: record.messageId,
+    taskId: record.taskId,
+    adapterId: record.adapterId,
+    status: record.status,
+    createdAt: record.createdAt,
+    expiresAt: record.expiresAt,
+    decidedBy: record.decidedBy,
+    consumedAt: record.consumedAt,
+    preview: showPreview ? record.preview : null,
+  };
+}
+
+function toOverviewTask(
+  store: Store,
+  task: { id: string; correlationId: string; attempt: number; state: string; error: string | null; currentStep: number; totalSteps: number; updatedAt: string },
+  status: TaskStatus,
+): OverviewTask {
   return {
     taskId: task.id,
     correlationId: task.correlationId,
@@ -135,10 +202,7 @@ function toOverviewTask(task: { id: string; correlationId: string; attempt: numb
     queue: status.queue,
     runAfter: status.runAfter,
     stop: status.stop,
-    pendingDrafts: status.messages.filter((message) => message.status === 'draft').map((message) => ({
-      messageId: message.messageId,
-      toId: message.toId,
-    })),
+    pendingDrafts: pendingDraftsOf(store, status.messages),
   };
 }
 

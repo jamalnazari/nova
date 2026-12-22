@@ -24,8 +24,13 @@ import { KNOWN_ADAPTER_IDS } from './adapters/known-adapters.js';
  *   stop [--by <name>] [--reason <text>]     emergency stop: nothing is sent until cleared
  *   clear-stop [--by <name>]                 lift the emergency stop
  *   metrics [--since <ISO time>]             counts of events, messages and tasks (JSON)
+ *   send-requests                            messenger send approvals and their status
+ *   approve-request <requestId> --yes [--by] approve one pending send (single use)
+ *   reject-request <requestId> [--by]        refuse one pending send
  *
- * Message text is never printed: reports show ids, states and reasons only.
+ * Message text is never printed, with one exception: the preview of a PENDING
+ * send request, because the approver must read what they approve. Once decided
+ * or closed, a request prints its id and status only.
  */
 
 export interface OpsIo {
@@ -44,6 +49,9 @@ export const usage = [
   '  ops clear-stop [--by <name>]',
   '  ops metrics [--since <ISO time>]',
   '  ops health',
+  '  ops send-requests',
+  '  ops approve-request <requestId> --yes [--by <name>]',
+  '  ops reject-request <requestId> [--by <name>]',
 ].join('\n');
 
 function flag(args: string[], name: string): string | undefined {
@@ -167,6 +175,50 @@ export function runOpsCommand(store: Store, argv: string[], io: OpsIo): number {
       const report = { ...buildStoreHealth(store), browserChecks: 'not run: ops has no adapters; use npm run live-check on the manager laptop' };
       io.out(JSON.stringify(report, null, 2));
       return report.ok ? 0 : 1;
+    }
+    case 'send-requests': {
+      const requests = router.sendRequests.list(50);
+      if (requests.length === 0) {
+        io.out('no send requests');
+      }
+      for (const request of requests) {
+        const text = request.status === 'pending' ? `  preview: ${request.preview}` : '';
+        io.out(
+          `${request.id}  ${request.status.padEnd(9)} ${request.adapterId}  task ${request.taskId}  message ${request.messageId}  until ${request.expiresAt}${text}`,
+        );
+      }
+      return 0;
+    }
+    case 'approve-request': {
+      const requestId = args[0];
+      if (!requestId || !args.includes('--yes')) {
+        io.err(usage);
+        io.err('\nApproving lets one messenger send go out, once. Read the preview first, then run again with --yes.');
+        return 2;
+      }
+      try {
+        const record = router.approveSendRequest(requestId, flag(args, '--by') ?? 'manager');
+        io.out(`send request ${record.id} approved (single use); the sending process uses it once, at the click`);
+      } catch (error) {
+        io.err(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+      return 0;
+    }
+    case 'reject-request': {
+      const requestId = args[0];
+      if (!requestId) {
+        io.err(usage);
+        return 2;
+      }
+      try {
+        const record = router.rejectSendRequest(requestId, flag(args, '--by') ?? 'manager');
+        io.out(`send request ${record.id} rejected; the draft stays in the editor and nothing is sent`);
+      } catch (error) {
+        io.err(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+      return 0;
     }
     case 'clear-stop': {
       const cleared = router.clearEmergencyStop(flag(args, '--by') ?? 'manager');
