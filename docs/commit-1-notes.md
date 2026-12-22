@@ -53,19 +53,22 @@ npm run demo      # یک رلهٔ کامل روی آداپتورهای ساخت�
 | ۷ | عدم ذخیرهٔ Secret در ریپو یا لاگ | ✅ | `redact.ts` + تست‌های redaction + تست «کلید hardcode نشده» |
 | ۸ | Mock Adapter قبل از تست واقعی | ✅ | Commit 1 فقط Mock است؛ هیچ مرورگر یا حساب واقعی لمس نمی‌شود |
 
-## ۴. نگاشت به چک‌لیست Gemini
+## ۴. نگاشت به چک‌لیست Gemini (پیوست الف سند)
 
-متن کامل چک‌لیست Gemini هنوز به من نرسیده است؛ بر اساس خلاصه‌ای که از طریق OpenCode اعلام شد:
+متن کامل چک‌لیست در پیوست الف سند آمده است. وضعیت Commit 1 در برابر بندهای مربوط:
 
-| بند | وضعیت |
-|---|---|
-| Idempotency key با `correlation_id` و هش محتوا | ✅ پیاده‌سازی و تست شد |
-| Audit Trail و State Store پیش از اجرای واقعی | ✅ هر دو در همین Commit آمدند و پیش از هر `send` نوشته می‌شوند |
-| `capability_check` و نسخه‌بندی آداپتورها | ✅ `capabilityCheck()` + `adapterVersion` + `domVersion` در Audit |
-| دادهٔ تماس (شماره/نام) فقط لوکال، بدون ورود به لاگ یا مدل | ✅ `redact.ts` شماره و ایمیل را از لاگ پاک می‌کند؛ اسکیمای اکسل در v0.1 اصلاً وجود ندارد |
-| معیار پذیرش Commit 1..5 | بند ۸.۲ سند؛ متن Gemini افزوده خواهد شد |
+| بند | وضعیت | توضیح |
+|---|---|---|
+| WAL و هم‌زمانی بدون `database is locked` | ⚠️ ناقص | WAL فعال و `busy_timeout = 5000` تنظیم شده، اما **تست هم‌زمانی** نوشته نشده |
+| Idempotency با `correlation_id` و هش محتوا | ✅ | تست `idempotency: the same (correlationId, contentHash, toId) is stored once` |
+| قطع ناگهانی و resume | ⚠️ ناقص | مسیر hopها پس از restart تست شده؛ **شبیه‌سازی قطع میانهٔ کار** کامل نیست |
+| گذارهای مجاز State Machine | ✅ | تست‌های `state-machine.test.ts` |
+| نبود داده خام مخاطب در لاگ/مدل | ⚠️ جزئی | `redact.ts` شماره و ایمیل را پاک می‌کند؛ اسکیمای اکسل در v0.1 وجود ندارد |
+| خطاهای استاندارد `AdapterDegraded`، `RateLimited`، `HumanInterventionRequired` | ❌ | هنوز در `contracts.ts` تعریف نشده‌اند → Commit 2 |
+| تفکیک قرارداد چت‌بات از مخاطبین | ✅ جزئی | قرارداد ContactAdapter وجود ندارد (v0.2) |
+| `capability_check` و نسخه‌بندی آداپتور | ✅ | `capabilityCheck()` + `adapterVersion` + `domVersion` در Audit |
 
----
+**باقی‌مانده برای اصلاح در همین Branch (پس از بازبینی ChatGPT):** تست هم‌زمانی WAL، تست قطع میانهٔ کار، و تعریف خطاهای استاندارد.
 
 ## ۵. رفتارهای مهم که تست شده‌اند
 
