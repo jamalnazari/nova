@@ -12,10 +12,14 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test \"dist/tests/*.test.js\"",
     "demo": "npm run build && node dist/src/cli.js",
-    "clean": "rm -rf dist data"
+    "clean": "rm -rf dist data",
+    "browser-demo": "npm run build && node dist/src/browser/demo.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
     "typescript": "^5.7.2"
+  },
+  "dependencies": {
+    "playwright-core": "^1.66.1"
   }
 }

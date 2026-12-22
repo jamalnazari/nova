@@ -46,10 +46,27 @@ export function isNovaError(error: unknown): error is NovaError {
   return error instanceof NovaError;
 }
 
-/** Errors that a retry can fix. Anything else stops the current attempt at once. */
+/**
+ * A failure that is expected to go away on its own (a timeout, a dropped
+ * request). Adapters must wrap such failures in this class; a plain Error is
+ * never retried, because nothing tells us whether a send already happened.
+ */
+export class TransientError extends NovaError {
+  readonly code = 'TRANSIENT';
+}
+
+/**
+ * A policy guard refused an action (non-local CDP endpoint, a script that
+ * touches cookies or storage, a tab outside the allowlist). Never retried.
+ */
+export class SessionGuardError extends NovaError {
+  readonly code = 'SESSION_GUARD';
+}
+
+/**
+ * Explicit whitelist: only these errors are retried. Everything else, including
+ * unknown errors, stops the current attempt at once.
+ */
 export function isRetryable(error: unknown): boolean {
-  return !(
-    error instanceof AdapterDegradedError ||
-    error instanceof HumanInterventionRequiredError
-  );
+  return error instanceof RateLimitedError || error instanceof TransientError;
 }

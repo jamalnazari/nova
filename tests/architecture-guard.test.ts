@@ -67,3 +67,25 @@ test('core knows no browser protocol or front-end internals', () => {
   }
   assert.deepEqual(offenders, []);
 });
+
+/**
+ * Commit 3 condition: only the browser layer may import playwright-core, and
+ * the core may not import the browser layer. The core stays replaceable.
+ */
+test('playwright-core is imported only by the browser layer, never by the core', () => {
+  const srcDir = join(projectRoot, 'src');
+  const offenders: string[] = [];
+  for (const file of collectFiles(srcDir)) {
+    const content = readFileSync(file, 'utf8');
+    const importsPlaywright = /from\s+['"]playwright-core['"]|import\(\s*['"]playwright-core['"]\s*\)/.test(content);
+    const importsBrowserLayer = /from\s+['"][^'"]*\/browser\/[^'"]*['"]/.test(content);
+    const inBrowser = file.startsWith(join(srcDir, 'browser'));
+    if (importsPlaywright && !inBrowser) {
+      offenders.push(`playwright outside browser layer: ${file}`);
+    }
+    if (importsBrowserLayer && file.startsWith(coreDir)) {
+      offenders.push(`core imports browser layer: ${file}`);
+    }
+  }
+  assert.deepEqual(offenders, []);
+});
