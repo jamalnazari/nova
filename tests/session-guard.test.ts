@@ -50,6 +50,21 @@ test('read-only scripts pass the guard', () => {
   }
 });
 
+test('indirect ways to reach session data are refused too', () => {
+  for (const script of [
+    'window["local" + "Storage"]',
+    'globalThis["document"]["cookie"]',
+    'document["cookie"]',
+    'eval("1+1")',
+    'Function("return 1")()',
+    'document.body.constructor',
+    'setTimeout("alert(1)", 0)',
+    'atob("ZmV0Y2g=")',
+  ]) {
+    assert.throws(() => assertSafeScript(script), SessionGuardError, script);
+  }
+});
+
 test('a script longer than the read-only limit is refused', () => {
   assert.throws(() => assertSafeScript('x'.repeat(5_000)), SessionGuardError);
 });

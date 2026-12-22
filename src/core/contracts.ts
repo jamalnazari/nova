@@ -95,9 +95,15 @@ export interface Tab {
 /** Minimal browser surface the core relies on. Implemented by mocks and by the Playwright adapter. */
 export interface BrowserController {
   listTabs(): Promise<Tab[]>;
+  /** Runs a read-only or adapter-owned script. Scripts never contain user text. */
   evaluate(tabId: string, script: string): Promise<unknown>;
   press(tabId: string, key: string): Promise<void>;
   readText(tabId: string): Promise<string>;
+  /**
+   * Types text as the keyboard would, into the focused element. Message text
+   * goes through here, never through a script, so it cannot inject code.
+   */
+  insertText(tabId: string, text: string): Promise<void>;
 }
 
 /** Locators live outside adapter logic so a DOM change only touches one versioned file. */
@@ -157,9 +163,16 @@ export interface SiteAdapter {
   isReady(): Promise<boolean>;
   write(text: string): Promise<void>;
   send(): Promise<void>;
-  readLastReply(opts: { timeoutMs: number }): Promise<string | null>;
-  /** Puts the page back into a known state after a failed write or send. */
+  /**
+   * Waits for the reply to `sentText`. The adapter must answer the reply that
+   * follows that exact message, never an older one; without `sentText` it
+   * returns null. Returns null on timeout.
+   */
+  readLastReply(opts: { timeoutMs: number; sentText?: string }): Promise<string | null>;
+  /** Puts the page back into a known state after a failed write or send. Never sends. */
   recover(): Promise<void>;
+  /** Read-only snapshot for logs and support. Contains counts and flags, never message text. */
+  diagnose(): Promise<Record<string, unknown>>;
 }
 
 /**

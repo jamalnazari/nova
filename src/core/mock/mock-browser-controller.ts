@@ -34,6 +34,10 @@ export class MockBrowserController implements BrowserController {
     return this.requireTab(tabId).text;
   }
 
+  async insertText(tabId: string, text: string): Promise<void> {
+    this.requireTab(tabId).text += text;
+  }
+
   private requireTab(tabId: string): MockTab {
     const tab = this.tabs.find((candidate) => candidate.id === tabId);
     if (!tab) {

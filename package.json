@@ -16,7 +16,9 @@
     "browser-demo": "npm run build && node dist/src/browser/demo.js"
   },
   "devDependencies": {
+    "@types/jsdom": "^21.1.7",
     "@types/node": "^22.10.2",
+    "jsdom": "^25.0.1",
     "typescript": "^5.7.2"
   },
   "dependencies": {

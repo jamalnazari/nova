@@ -79,6 +79,9 @@ class UnsupportedBrowserController implements BrowserController {
   async readText(): Promise<string> {
     throw new Error('No browser controller configured (mock mode)');
   }
+  async insertText(): Promise<void> {
+    throw new Error('No browser controller configured (mock mode)');
+  }
 }
 
 export class Orchestrator implements WorkflowEngine {
@@ -356,7 +359,7 @@ export class Orchestrator implements WorkflowEngine {
     // Sent before, but no reply yet: the connection probably dropped. We do
     // NOT re-send; we ask the manager instead.
     if (existing && existing.status === 'sent') {
-      const reply = await this.tryReadReply(adapter);
+      const reply = await this.tryReadReply(adapter, body);
       if (reply === null) {
         this.pause(task, 'message already sent but no reply received');
         return { reply: '', sent: false, paused: true };
@@ -441,7 +444,7 @@ export class Orchestrator implements WorkflowEngine {
       contentHash,
     });
 
-    const reply = await this.tryReadReply(adapter);
+    const reply = await this.tryReadReply(adapter, body);
     if (reply === null) {
       this.pause(task, `no reply from '${adapter.id}' within timeout`);
       return { reply: '', sent: true, paused: true };
@@ -489,10 +492,10 @@ export class Orchestrator implements WorkflowEngine {
     }
   }
 
-  private async tryReadReply(adapter: SiteAdapter): Promise<string | null> {
+  private async tryReadReply(adapter: SiteAdapter, sentText: string): Promise<string | null> {
     try {
       return await this.withRetry(() =>
-        adapter.readLastReply({ timeoutMs: this.readReplyTimeoutMs }),
+        adapter.readLastReply({ timeoutMs: this.readReplyTimeoutMs, sentText }),
       );
     } catch (error) {
       // Standard errors (degraded page, rate limit, human needed) must reach run().
@@ -562,10 +565,12 @@ export class Orchestrator implements WorkflowEngine {
           throw error;
         }
         if (attempt < this.maxAttempts) {
+          // Exponential backoff: 1x, 2x, 4x... of the base delay, capped at 8x.
+          const backoff = this.retryDelayMs * 2 ** Math.min(attempt - 1, 3);
           const delay =
             error instanceof RateLimitedError && error.retryAfterMs !== undefined
               ? error.retryAfterMs
-              : this.retryDelayMs;
+              : backoff;
           if (delay > 0) {
             await new Promise((resolve) => setTimeout(resolve, delay));
           }

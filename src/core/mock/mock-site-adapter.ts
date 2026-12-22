@@ -133,6 +133,11 @@ export class MockSiteAdapter implements SiteAdapter {
     this.calls.push({ method: 'recover' });
   }
 
+  async diagnose(): Promise<Record<string, unknown>> {
+    this.calls.push({ method: 'diagnose' });
+    return { adapterId: this.id, drafts: this.drafts.length, sends: this.countCalls('send') };
+  }
+
   countCalls(method: string): number {
     return this.calls.filter((call) => call.method === method).length;
   }
