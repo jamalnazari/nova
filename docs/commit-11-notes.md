@@ -97,3 +97,9 @@
 2. گزارش را برای ChatGPT می‌فرستیم. selectorهای `ambiguous` یا `missing` را اصلاح می‌کنیم (با `--registry` روی فایل امتحان می‌شوند).
 3. بعد از تأیید، اثرانگشت و selectorها به `locators.ts` می‌روند (یک Commit جدا).
 4. هیچ ارسال زنده‌ای قبل از تأیید صریح مدیر انجام نمی‌شود.
+
+## اصلاحیه (Commit 12 / Commit 13)
+
+- بند «باگ قدیمی تابع `flat`» (open item 44) در بالا **اشتباه** بود. بررسی زمان اجرا نشان داد `flat` فاصله‌های اضافه را درست فشرده می‌کند (`'  Keep    working\n  now '` → `keep working now`). این باگ وجود نداشت و open item 44 بسته شد. آزمون رگرسیون: `tests/dismiss-text.test.ts`.
+- تأیید دو مرحله‌ای (open item 42) در Commit 12 پیاده شد. جزئیات: `docs/commit-12-notes.md`.
+- ثبت ارسال ردشده قبل از کلیک (open item 45) در Commit 13 اصلاح شد.

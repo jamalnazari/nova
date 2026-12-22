@@ -18,7 +18,7 @@ import {
   type WorkflowEngine,
 } from './contracts.js';
 import type { AuditTrail } from './audit.js';
-import { ERROR_CODES } from './errors.js';
+import { ERROR_CODES, SendNotSentError } from './errors.js';
 import {
   AdapterDegradedError,
   HumanInterventionRequiredError,
@@ -494,9 +494,12 @@ export class Orchestrator implements WorkflowEngine {
       await this.withRetry(() => this.recoverOnError(adapter, () => adapter.send()));
     } catch (error) {
       // A rate limit means the site refused the message: it is still a draft,
-      // so the queue can retry it without a new approval. Anything else is a
-      // send that may or may not have gone out, so it needs the manager.
-      this.store.updateMessage(message.id, error instanceof RateLimitedError ? 'draft' : 'failed', null);
+      // so the queue can retry it without a new approval. A refusal from the
+      // adapter before the click (SendNotSentError) also means nothing was sent,
+      // so it stays a draft (Commit 13, open item 45). Anything else is a send
+      // that may or may not have gone out, so it needs the manager.
+      const notSent = error instanceof RateLimitedError || error instanceof SendNotSentError;
+      this.store.updateMessage(message.id, notSent ? 'draft' : 'failed', null);
       throw error;
     }
 
