@@ -179,20 +179,40 @@ test('a broken DOM (capability check) fails the task and is audited', async () =
   }
 });
 
-test('a transient failure is retried', async () => {
+test('a transient error recovers the page, waits for the manager, and resume sends once with a fresh approval', async () => {
+  // Commit 17: a recovery never continues the hop on its own, not even for a transient error.
   const gemini = new MockSiteAdapter({
     id: 'gemini',
     replies: ['gemini reply'],
     failOn: { method: 'send', times: 1 },
   });
-  const chatgpt = new MockSiteAdapter({ id: 'chatgpt', replies: ['chatgpt reply'] });
-  const { dir, store, orchestrator } = setup({ adapters: [gemini, chatgpt] });
+  const approval = new RecordingApproval(true);
+  const { dir, store, orchestrator } = setup({ adapters: [gemini], approval });
 
   try {
-    const task = await relay(orchestrator);
-    const result = await orchestrator.run(task.id);
-    assert.equal(result.state, 'COMPLETED');
-    assert.equal(gemini.countCalls('send'), 2);
+    const task = await orchestrator.createTask([{ toAdapterId: 'gemini', body: 'hi' }]);
+    const first = await orchestrator.run(task.id);
+    assert.equal(first.state, 'WAITING_FOR_USER');
+    assert.equal(first.pause?.kind, 'WAITING_FOR_USER');
+    assert.match(first.pause?.reason ?? '', /send failed .*recovered/i);
+    assert.equal(gemini.countCalls('send'), 1, 'no automatic second attempt in the same hop');
+    assert.equal(gemini.countCalls('recover'), 1, 'the adapter was asked to recover');
+    assert.equal(approval.requests.length, 1, 'the first attempt was approved');
+    const messageId = store.listMessagesByCorrelation(task.correlationId)[0]?.message.id ?? '';
+    assert.equal(store.getMessage(messageId)?.status, 'failed', 'a failed send may have gone out');
+
+    // Resume without a resend approval: the message is not sent again.
+    const blocked = await orchestrator.run(task.id);
+    assert.equal(blocked.state, 'WAITING_FOR_USER');
+    assert.equal(blocked.pause?.kind, 'HUMAN_APPROVAL_REQUIRED');
+    assert.equal(gemini.countCalls('send'), 1);
+
+    // The manager approves the resend and resumes: a fresh approval is asked, then one more send.
+    store.resendApprove(messageId, 'manager', new Date().toISOString());
+    const done = await orchestrator.run(task.id);
+    assert.equal(done.state, 'COMPLETED');
+    assert.equal(gemini.countCalls('send'), 2, 'one failed attempt, then one sent');
+    assert.equal(approval.requests.length, 2, 'a fresh approval is asked after the recovery');
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -415,7 +435,7 @@ test('a send that fails for good is not repeated on retry without the manager', 
     const broken = new MockSiteAdapter({
       id: 'gemini',
       replies: ['x'],
-      failOn: { method: 'send', times: 3 }, // every attempt fails
+      failOn: { method: 'send', times: 3, kind: 'degraded' }, // the page is broken: the send fails for good
     });
     const first = new Orchestrator({
       store: firstStore,
@@ -427,7 +447,7 @@ test('a send that fails for good is not repeated on retry without the manager', 
     const task = await relay(first);
     const failed = await first.run(task.id);
     assert.equal(failed.state, 'FAILED');
-    assert.equal(broken.countCalls('send'), 3);
+    assert.equal(broken.countCalls('send'), 1, 'a degraded send is not retried');
     firstStore.close();
 
     const secondStore = new Store(dbPath);
@@ -450,18 +470,33 @@ test('a send that fails for good is not repeated on retry without the manager', 
   }
 });
 
-test('a failed write asks the adapter to recover', async () => {
+test('a failed write recovers the page, waits for the manager, and resume writes and sends once', async () => {
   const gemini = new MockSiteAdapter({
     id: 'gemini',
     replies: ['ok'],
     failOn: { method: 'write', times: 1 },
   });
-  const { dir, store, orchestrator } = setup({ adapters: [gemini] });
+  const approval = new RecordingApproval(true);
+  const { dir, store, orchestrator } = setup({ adapters: [gemini], approval });
   try {
     const task = await orchestrator.createTask([{ toAdapterId: 'gemini', body: 'hi' }]);
-    const result = await orchestrator.run(task.id);
-    assert.equal(result.state, 'COMPLETED');
+    const first = await orchestrator.run(task.id);
+    // Commit 17: write failed, recover() ran, and the hop stopped for the manager.
+    assert.equal(first.state, 'WAITING_FOR_USER');
+    assert.equal(first.pause?.kind, 'WAITING_FOR_USER');
+    assert.match(first.pause?.reason ?? '', /write failed .*recovered/i);
     assert.equal(gemini.countCalls('recover'), 1);
+    assert.equal(gemini.countCalls('write'), 1, 'no automatic retry in the same hop');
+    assert.equal(gemini.countCalls('send'), 0, 'nothing is sent after a recovery in the same hop');
+    const messageId = store.listMessagesByCorrelation(task.correlationId)[0]?.message.id ?? '';
+    assert.equal(store.getMessage(messageId)?.status, 'draft', 'the message stays a draft');
+
+    // Resume: the gate is clean, a fresh approval is asked, then write and send once.
+    const done = await orchestrator.run(task.id);
+    assert.equal(done.state, 'COMPLETED');
+    assert.equal(gemini.countCalls('write'), 2);
+    assert.equal(gemini.countCalls('send'), 1);
+    assert.equal(approval.requests.length, 2, 'a fresh approval is asked after the recovery');
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -557,6 +592,7 @@ test('rate limits are retried and the task continues when the limit lifts', asyn
 
     assert.equal(result.state, 'COMPLETED');
     assert.equal(gemini.countCalls('send'), 3);
+    assert.equal(gemini.countCalls('recover'), 0, 'a rate limit is a refusal; recover() is not called');
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -576,6 +612,7 @@ test('a rate limit that lasts waits for the manager instead of failing', async (
 
     assert.equal(result.state, 'WAITING_FOR_USER');
     assert.equal(gemini.countCalls('send'), 3); // maxAttempts, then pause
+    assert.equal(gemini.countCalls('recover'), 0, 'still no recover() on a rate limit');
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

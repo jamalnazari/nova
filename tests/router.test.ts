@@ -150,67 +150,69 @@ test('the same stop is announced once while it stays open; a resume opens a new 
   }
 });
 
-test('a failed send ends the first attempt; a retry waits for an explicit, single-use resend approval', async () => {
+test('a transient send failure recovers and ends the attempt; a resume waits for an explicit, single-use resend approval', async () => {
   const gemini = new MockSiteAdapter({
     id: 'gemini',
     replies: ['plan'],
-    failOn: { method: 'send', times: 3 }, // every attempt fails
+    failOn: { method: 'send', times: 1 }, // the first attempt fails, the resend succeeds
   });
   const h = makeHarness({ adapters: [gemini] });
   try {
     const first = await h.router.submit([{ toAdapterId: 'gemini', body: 'important' }], { correlationId: 'r-resend' });
-    const failed = await h.router.pumpOnce();
-    assert.equal(failed?.state, 'FAILED');
-    assert.equal(gemini.countCalls('send'), 3);
+    const stopped = await h.router.pumpOnce();
+    // Commit 17: the recovery ends the hop; the queue does not retry on its own.
+    assert.equal(stopped?.state, 'WAITING_FOR_USER');
+    assert.equal(stopped?.pause?.kind, 'WAITING_FOR_USER');
+    assert.equal(gemini.countCalls('recover'), 1);
+    assert.equal(gemini.countCalls('send'), 1);
     const messageId = h.store.listMessagesByCorrelation('r-resend')[0]?.message.id ?? '';
     assert.equal(h.store.getMessage(messageId)?.status, 'failed');
 
-    const retried = await h.router.retry(first.id);
+    // Resume without approving the resend: parked on HUMAN_APPROVAL_REQUIRED, nothing sent.
+    h.router.resume(first.id, 'manager');
     const parked = await h.router.pumpOnce();
     assert.equal(parked?.state, 'WAITING_FOR_USER');
     assert.equal(parked?.pause?.kind, 'HUMAN_APPROVAL_REQUIRED');
-    assert.equal(gemini.countCalls('send'), 3, 'nothing is sent without approval');
+    assert.equal(gemini.countCalls('send'), 1, 'nothing is sent without approval');
     assert.equal(h.sink.notices.at(-1)?.kind, 'HUMAN_APPROVAL_REQUIRED');
 
     h.router.approveResend(messageId, 'manager');
     assert.throws(() => h.router.approveResend(messageId, 'manager'), /unused resend approval/);
-    h.router.resume(retried.id);
+    h.router.resume(first.id);
     const done = await h.router.pumpOnce();
     assert.equal(done?.state, 'COMPLETED');
-    assert.equal(gemini.countCalls('send'), 4);
+    assert.equal(gemini.countCalls('send'), 2);
     assert.equal(h.store.getMessage(messageId)?.status, 'received');
   } finally {
     h.cleanup();
   }
 });
 
-test('an approval that was used cannot be reused: the next resend needs a new approval', async () => {
+test('a resend approval that was used cannot be reused: the next resend needs a new approval', async () => {
   const gemini = new MockSiteAdapter({
     id: 'gemini',
     replies: ['plan'],
-    failOn: { method: 'send', times: 6 }, // the first attempt and the first resend both fail
+    failOn: { method: 'send', times: 2 }, // the first attempt and the first resend both fail
   });
   const h = makeHarness({ adapters: [gemini] });
   try {
-    await h.router.submit([{ toAdapterId: 'gemini', body: 'once more' }], { correlationId: 'r-once' });
-    const first = await h.router.pumpOnce(); // failed
-    assert.equal(first?.state, 'FAILED');
+    const first = await h.router.submit([{ toAdapterId: 'gemini', body: 'once more' }], { correlationId: 'r-once' });
+    const stopped = await h.router.pumpOnce(); // Commit 17: stops after the first failure, waits for the manager
+    assert.equal(stopped?.state, 'WAITING_FOR_USER');
     const messageId = h.store.listMessagesByCorrelation('r-once')[0]?.message.id ?? '';
 
-    const second = await h.router.retry((h.store.listTasks(1)[0] ?? { id: '' }).id);
     h.router.approveResend(messageId, 'manager');
     assert.throws(() => h.router.approveResend(messageId, 'manager'), /unused resend approval/);
-    h.router.resume(second.id);
+    h.router.resume(first.id, 'manager');
     const resent = await h.router.pumpOnce(); // the approved resend fails again
-    assert.equal(resent?.state, 'FAILED');
-    assert.equal(gemini.countCalls('send'), 6);
+    assert.equal(resent?.state, 'WAITING_FOR_USER');
+    assert.equal(gemini.countCalls('send'), 2);
     assert.equal(h.store.resendApprovalFor(messageId)?.usedAt !== null, true);
 
-    const third = await h.router.retry(second.id);
+    h.router.resume(first.id, 'manager');
     const blocked = await h.router.pumpOnce();
     assert.equal(blocked?.pause?.kind, 'HUMAN_APPROVAL_REQUIRED', 'the spent approval does not cover a new attempt');
-    assert.equal(gemini.countCalls('send'), 6, 'nothing sent without a new approval');
-    assert.ok(third.id);
+    assert.equal(gemini.countCalls('send'), 2, 'nothing sent without a new approval');
   } finally {
     h.cleanup();
   }

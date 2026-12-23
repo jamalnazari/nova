@@ -228,7 +228,7 @@ test('send after a completed send is a no-op', async () => {
   assert.equal(browser.clicks, 1);
 });
 
-test('the orchestrator retries a transient send error without sending twice', async () => {
+test('a transient send error recovers the page and waits for the manager; nothing is clicked again on its own', async () => {
   const browser = new FakeChatGptBrowser({ loseResponseOnce: true, replies: ['ack'] });
   const env = setupOrchestrator(browser);
   try {
@@ -236,10 +236,20 @@ test('the orchestrator retries a transient send error without sending twice', as
       [{ toAdapterId: 'chatgpt', body: 'exactly once', subject: 's' }],
       { correlationId: 'corr-once' },
     );
-    const result = await env.orchestrator.run(task.id);
-    assert.equal(result.state, 'COMPLETED');
+    const first = await env.orchestrator.run(task.id);
+    // Commit 17: a transient send error no longer retries inside the hop.
+    assert.equal(first.state, 'WAITING_FOR_USER');
+    assert.equal(browser.clicks, 1, 'the click happened once');
     assert.deepEqual(browser.userTurns(), ['exactly once']);
-    assert.equal(browser.clicks, 1);
+    const messageId = env.store.listMessagesByCorrelation('corr-once')[0]?.message.id ?? '';
+    assert.equal(env.store.getMessage(messageId)?.status, 'failed', 'the manager decides whether it went out');
+
+    // Resume without approving the resend: nothing is written or clicked.
+    const parked = await env.orchestrator.run(task.id);
+    assert.equal(parked.state, 'WAITING_FOR_USER');
+    assert.equal(parked.pause?.kind, 'HUMAN_APPROVAL_REQUIRED');
+    assert.equal(browser.clicks, 1, 'no second click');
+    assert.deepEqual(browser.userTurns(), ['exactly once']);
   } finally {
     env.cleanup();
   }
@@ -333,7 +343,8 @@ test('a look-alike domain is not treated as ChatGPT', async () => {
 });
 
 test('a backoff retry does not crash and waits between attempts', async () => {
-  const mock = new MockSiteAdapter({ id: 'flaky', failOn: { method: 'write', times: 2, kind: 'transient' } });
+  // Reading the reply still uses the backoff retry (Commit 17 left it there: it is not a write or a send).
+  const mock = new MockSiteAdapter({ id: 'flaky', failOn: { method: 'readLastReply', times: 2, kind: 'transient' } });
   const browser = new FakeChatGptBrowser();
   const dir = mkdtempSync(join(tmpdir(), 'nova-backoff-'));
   const store = new Store(join(dir, 'nova.db'));
@@ -352,7 +363,7 @@ test('a backoff retry does not crash and waits between attempts', async () => {
     const started = Date.now();
     const result = await orchestrator.run(task.id);
     const elapsed = Date.now() - started;
-    assert.notEqual(result.state, 'FAILED');
+    assert.equal(result.state, 'COMPLETED');
     assert.ok(elapsed >= 60, `expected 20 + 40 ms of backoff, got ${elapsed}`);
   } finally {
     store.close();
