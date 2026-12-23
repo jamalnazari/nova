@@ -470,7 +470,7 @@ export class Orchestrator implements WorkflowEngine {
       this.store.sendPending(message.id);
     }
 
-    await this.withRetry(() => this.recoverOnError(adapter, () => adapter.write(body)));
+    await this.withRetry(() => this.recoverOnError(adapter, 'write', message.id, () => adapter.write(body)));
     if (this.stopActive()) {
       // Text is typed but not sent. The message stays a draft; resume writes the
       // same text again (idempotent) and only then sends.
@@ -497,7 +497,7 @@ export class Orchestrator implements WorkflowEngine {
     // resend on resume, we ask the manager.
     this.store.updateMessage(message.id, 'sent', null);
     try {
-      await this.withRetry(() => this.recoverOnError(adapter, () => adapter.send()));
+      await this.withRetry(() => this.recoverOnError(adapter, 'send', message.id, () => adapter.send()));
     } catch (error) {
       // A rate limit means the site refused the message: it is still a draft,
       // so the queue can retry it without a new approval. A refusal from the
@@ -657,15 +657,58 @@ export class Orchestrator implements WorkflowEngine {
     );
   }
 
-  /** Runs an operation and, if it fails, lets the adapter put the page back in order. */
-  private async recoverOnError(adapter: SiteAdapter, operation: () => Promise<void>): Promise<void> {
+  /**
+   * Runs a write or a send and, when it fails, lets the adapter put the page back
+   * in order (Commit 17, open item 52). A recovery never continues the hop by
+   * itself: like the operational gate, it ends in WAITING_FOR_USER, so the
+   * manager resumes (and approves again) after seeing the page.
+   *  - RateLimitedError: a refusal, not a broken page. No recover() is called;
+   *    the retry loop and the queue handle it as before (RATE_LIMITED pause).
+   *  - HumanInterventionRequiredError (including SendNotSentError): recover() is
+   *    tried, the approval is spent, and the original error is kept, so the message
+   *    stays a draft only when the adapter promised nothing was sent.
+   *  - TransientError: recover() is tried, the approval is spent, and the hop
+   *    pauses as WAITING_FOR_USER. The retry loop does not try the operation again.
+   *  - Any other error (for example AdapterDegradedError): recover() is tried, the
+   *    approval is spent, and the error is rethrown unchanged (FAILED, as before).
+   */
+  private async recoverOnError(
+    adapter: SiteAdapter,
+    phase: 'write' | 'send',
+    approvalOf: string | null,
+    operation: () => Promise<void>,
+  ): Promise<void> {
     try {
       await operation();
     } catch (error) {
+      if (error instanceof RateLimitedError) {
+        // No recover() here: a rate limit is the site refusing, and the retry loop
+        // and the queue already know how to wait for it.
+        throw error;
+      }
+      let failure: string | null = null;
       try {
         await adapter.recover();
-      } catch {
-        // Recovery is best effort; the retry loop decides what happens next.
+      } catch (recoverError) {
+        failure = recoverError instanceof Error ? recoverError.message : String(recoverError);
+      }
+      if (approvalOf !== null) {
+        // Recovery may have changed the page: any approval given before it is spent,
+        // the same rule as the operational gate (Commit 16).
+        this.store.spendSendApproval(approvalOf, this.now().toISOString());
+      }
+      if (error instanceof HumanInterventionRequiredError) {
+        // Already a stop for the manager (SendNotSentError included). Keep its type
+        // and message: only SendNotSentError promises that nothing was clicked.
+        throw error;
+      }
+      if (error instanceof TransientError) {
+        const detail = failure === null ? '' : `; recovery failed: ${failure}`;
+        const what = phase === 'write' ? 'Nothing was sent.' : 'The send may or may not have gone out.';
+        throw new HumanInterventionRequiredError(
+          `${adapter.id}: ${phase} failed (${error.message})${detail}. The page was recovered. ${what} Resume to try again; a new approval is required.`,
+          adapter.id,
+        );
       }
       throw error;
     }
